@@ -1,0 +1,91 @@
+/* 来源管理与系统设置。表格在窗口内滚动，保留标题和操作。 */
+.adm-sources, .adm-settings {
+  display: flex; flex-direction: column; min-height: 0; width: 100%; min-width: 0;
+}
+.adm-sources { flex: 1; }
+.adm-sources .panelhead {
+  flex-wrap: wrap; height: auto; padding: 16px 20px; gap: 12px;
+}
+.adm-sources .panelhead h2 small { margin-left: 6px; font-weight: 400; }
+.adm-sources .panelhead .actionset { flex-wrap: wrap; }
+.adm-filters { padding: 13px 20px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.adm-filters .search { width: 236px; }
+.adm-sources .sourcetable { min-width: 768px; }
+.adm-sources .sourcetable td, .adm-sources .sourcetable th { padding-inline: 7px; }
+.adm-sources .sourcetable td { height: 57px; }
+.adm-sources .sourcetable :is(td,th):first-child { width: 48px; padding-left: 20px; }
+.adm-sources .sourcetable th:nth-child(2) { width: 30%; }
+.adm-sources .sourcetable th:nth-child(3) { width: 60px; }
+.adm-sources .sourcetable th:nth-child(4) { width: 94px; }
+.adm-sources .sourcetable th:nth-child(5) { width: 86px; }
+.adm-sources .sourcetable th:nth-child(6) { width: 110px; }
+.adm-sources .sourcetable th:last-child { width: 66px; }
+.adm-sources .sourcetable td b, .adm-sources .sourcetable td small {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.adm-sources .sourcetable td b { font-weight: 600; }
+.adm-sources .sourcetable td small { color: var(--sub); font: 12px/1.6 var(--mono); }
+.adm-sources .sourcetable .adm-empty { text-align: center; color: var(--sub); height: 135px; }
+.adm-sources .sourcetable tr:has(:checked) td { background: #f0faf8; }
+.adm-sources .sourcetable .tag[data-c="1"] { color: #aa4b2c; background: #fef0eb; }
+.adm-sources .pager .linky { margin-left: 9px; font-size: 12px; }
+.adm-sources button:disabled { text-decoration: none; }
+.adm-add input { font-weight: 400; }
+.adm-error { color: #a34327; font-size: var(--small); }
+.adm-error:empty, .adm-settings [hidden] { display: none; }
+.adm-settings { max-width: 1020px; flex: 0 1 auto; }
+.adm-settings .tabs {
+  height: 59px; flex: none; padding: 0 24px; border-bottom: 1px solid var(--line);
+}
+.adm-settings .fields {
+  display: grid; gap: 20px; padding: 24px; overflow-y: auto;
+  min-height: 0; max-width: none; scrollbar-width: thin;
+}
+.adm-settings .fields label, .adm-add label {
+  display: flex; flex-direction: column; gap: 7px; font-size: var(--small); font-weight: 500;
+}
+.adm-settings .fields input, .adm-settings .fields select { font-weight: 400; }
+.adm-settings .fields input:disabled { background: #f6f8fa; }
+.adm-settings .fields .pair, .adm-add .pair { gap: 18px; }
+.adm-three, .adm-endpoint, .adm-browse, .adm-secret {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 18px;
+}
+.adm-endpoint { grid-template-columns: 3fr 2fr; }
+.adm-browse, .adm-secret { grid-template-columns: minmax(0, 1fr) auto; }
+.adm-secret:not(:has(.adm-clear)) { grid-template-columns: minmax(0, 1fr); }
+.adm-settings .fields label.adm-clear {
+  flex-direction: row; font-weight: 400; height: 37px; align-items: center; color: var(--sub);
+}
+.adm-settings .actions { padding: 18px 24px; border-top: 1px solid var(--line); gap: 12px; }
+.adm-settings .actions, .adm-filters, .adm-sources .pager { flex-shrink: 0; }
+.adm-settings .adm-feedback { color: var(--accent); overflow-wrap: anywhere; font-size: var(--small); }
+.adm-settings #adm-size { max-width: 300px; }
+.adm-bg {
+  border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: center;
+  gap: 22px; padding: 18px; flex-wrap: wrap;
+}
+.adm-bg-preview {
+  width: 220px; height: 130px; display: flex; align-items: center; justify-content: center;
+  border: 1px solid #dce4e8; border-radius: 6px; overflow: hidden; background: #fff;
+}
+.adm-bg-preview img { max-width: 100%; max-height: 100%; }
+.adm-bg-details { flex: 1; min-width: 225px; overflow-wrap: anywhere; }
+.adm-bg-details p { margin: 5px 0 13px; }
+@media (max-height: 760px) {
+  .adm-settings .fields { padding-block: 18px; gap: 14px; }
+  .adm-settings .tabs { height: 51px; }
+  .adm-settings .actions { padding-block: 14px; }
+  .adm-add { gap: 12px; }
+}
+@media (max-width: 1120px) {
+  .adm-sources .panelhead, .adm-filters { padding-inline: 14px; }
+  .adm-sources .panelhead .actionset { gap: 7px; }
+  .adm-sources .panelhead .btn { padding: 0 9px; }
+  .adm-sources .sourcetable th:nth-child(2) { width: 27%; }
+  .adm-sources .sourcetable th:nth-child(4) { width: 84px; }
+}
+@media (max-width: 700px) {
+  .adm-settings .fields, .adm-add .pair, .adm-settings .fields .pair,
+  .adm-endpoint, .adm-secret, .adm-three { grid-template-columns: 1fr; }
+  .adm-filters .search { width: min(50vw, 195px); }
+}

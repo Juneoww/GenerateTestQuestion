@@ -16,6 +16,7 @@ from openpyxl import load_workbook
 import owasp_catalog
 import owasp_pipeline
 import storage
+from batch_journal import read_journal
 
 
 class AgenticPipelineTests(unittest.TestCase):
@@ -115,6 +116,10 @@ class AgenticPipelineTests(unittest.TestCase):
         self.assertEqual(summary["jsonPath"], "")
         self.assertEqual({p.name for p in Path(summary["batchDir"]).iterdir()}, {"manifest.json", "run.log", "llm_calls.jsonl"})
         self.assertNotIn(".partial", " ".join(p.name for p in self.root.iterdir()))
+        self.assertIn("recoveryDir", summary)
+        saved = read_journal(Path(summary["recoveryDir"]))
+        self.assertEqual(saved.framework, self.params["framework"])
+        self.assertEqual([r["riskId"] for r in saved.records], ["ASI01", "ASI06", "ASI01"])
 
     def test_invalid_framework_and_cross_framework_ids_create_no_directory(self):
         for patch_params in ({"framework": "bogus"}, {"riskIds": ["LLM01"]}, {"total": 1001}):

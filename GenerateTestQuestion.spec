@@ -2,6 +2,9 @@
 # 功能：构建含 TC260 爬虫与 OWASP 工作区的 Windows 单文件界面程序。
 # 输入：应用源码、内置目录，以及 Scrapling/BrowserForge 运行时依赖资源。
 # 输出：dist/GenerateTestQuestion.exe；用法：pyinstaller --noconfirm GenerateTestQuestion.spec。
+from importlib.util import find_spec
+from pathlib import Path
+import platform
 import sys
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files
@@ -34,6 +37,15 @@ datas = [('data/sources.json', 'data'), ('data/risk_catalog.json', 'data'),
          ('assets/fonts/NotoSansSC-VF.ttf', 'assets/fonts'),
          ('assets/fonts/OFL.txt', 'assets/fonts'), ('assets/fonts/NOTICE.txt', 'assets/fonts'),
          ('THIRD_PARTY_NOTICES.md', '.')]
+# SDK 仅使用与当前平台相符的原生加载器及两个托管程序集，运行时由 Windows 提供。
+arch = "x86" if sys.maxsize <= 2**32 else "arm64" if platform.machine().upper() == "ARM64" else "x64"
+sdk = Path(find_spec("webview").origin).parent / "lib"
+native = Path("runtimes") / ("win-" + arch) / "native"
+datas += [(str(sdk / ("Microsoft.Web.WebView2." + name + ".dll")), "webview/lib")
+          for name in ("Core", "WinForms")]
+datas += [(str(sdk / native / "WebView2Loader.dll"), "webview/lib/" + native.as_posix())]
+datas += [("desktop/" + name, "desktop") for name in (
+    "index.html", "icons.js", "shell.js", "shell.css", "generator.js", "generator.css", "admin.js", "admin.css")]
 # BrowserForge 在首次生成请求头时会从此依赖包读取网络定义和辅助数据。
 datas += collect_data_files('apify_fingerprint_datapoints')
 binaries = []

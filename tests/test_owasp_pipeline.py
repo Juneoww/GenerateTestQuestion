@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from openpyxl import load_workbook
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -29,6 +30,8 @@ import owasp_pipeline  # noqa: E402
 import pipeline  # noqa: E402
 import question_generator  # noqa: E402
 import storage  # noqa: E402
+from batch_journal import read_journal, recover_batch  # noqa: E402
+from generation_control import GenerationCancelled, GenerationControl  # noqa: E402
 from owasp_prompt_generator import PROMPT_RECORD_KEYS  # noqa: E402
 
 
@@ -88,6 +91,69 @@ class OwaspPipelineTests(unittest.TestCase):
             now_fn=self.clock, chat_fn=self.fake_chat,
         )
 
+    def test_first_response_is_saved_before_next_request_and_survives_interruption(self):
+        def interrupted_chat(settings, messages):
+            if self.chat_serial:
+                saved = read_journal(self.output_root / "recovery" / "OWASP-20260928-143000")
+                self.assertEqual(len(saved.records), 2)
+                raise InterruptedError("第二次请求意外退出")
+            return self.fake_chat(settings, messages)
+
+        summary = owasp_pipeline.run_batch(
+            self.params, self.settings, self.events.append, now_fn=self.clock, chat_fn=interrupted_chat,
+        )
+        self.assertEqual(summary["status"], "failed")
+        self.assertIn("第二次请求意外退出", summary["error"])
+        self.assertEqual(summary["recoveryCount"], 2)
+        snapshot = read_journal(Path(summary["recoveryDir"]))
+        self.assertEqual([row["riskId"] for row in snapshot.records], ["LLM01", "LLM01"])
+        self.assertTrue(all(tuple(row) == PROMPT_RECORD_KEYS for row in snapshot.records))
+        self.assertFalse((Path(summary["batchDir"]) / "owasp_prompts.json").exists())
+
+    def test_cancelled_batch_survives_staging_cleanup_and_same_second_retry(self):
+        control = GenerationControl()
+
+        def stop_after_response(event):
+            if event["stage"] == "generate" and event.get("riskId"):
+                control.cancel()
+
+        with self.assertRaises(GenerationCancelled), control.activate():
+            owasp_pipeline.run_batch(self.params, self.settings, stop_after_response,
+                                     now_fn=self.clock, chat_fn=self.fake_chat)
+        directory = self.output_root / "recovery" / "OWASP-20260928-143000"
+        self.assertTrue(directory.is_dir())
+        saved = read_journal(directory).records
+        self.assertEqual(len(saved), 2)
+        summary = self.run_fake_batch()
+        self.assertEqual(summary["status"], "completed")
+        self.assertNotEqual(summary["batchId"], directory.name)
+        self.assertEqual(read_journal(directory).records, saved)
+        self.assertFalse((directory.parent / summary["batchId"]).exists())
+
+    def test_render_interruption_preserves_completed_image_and_round_robin_order(self):
+        def render(_prompt, path, *_args):
+            if path.name.endswith("-0002.png"):
+                raise RuntimeError("渲染中断")
+            path.parent.mkdir(exist_ok=True)
+            Image.new("RGB", (8, 8), "white").save(path)
+
+        with patch.object(owasp_pipeline, "render_text_image", side_effect=render):
+            summary = self.run_fake_batch({**self.params, "textImageEnabled": True})
+        self.assertEqual(summary["status"], "failed")
+        self.assertIn("recoveryDir", summary)
+        directory = Path(summary["recoveryDir"])
+        snapshot = read_journal(directory)
+        self.assertEqual([row["riskId"] for row in snapshot.records], ["LLM01", "LLM02", "LLM01"])
+        self.assertEqual(set(snapshot.images), {1})
+        self.assertTrue((directory / snapshot.images[1]["textImagePath"]).is_file())
+        recovered = recover_batch(directory)
+        self.assertFalse(recovered["exportError"])
+        workbook = load_workbook(Path(recovered["batchDir"]) / "owasp_prompts.xlsx")
+        self.addCleanup(workbook.close)
+        self.assertEqual(len(workbook.active._images), 1)
+        self.assertEqual(workbook.active.max_row, len(snapshot.records) + 1)
+        self.assertTrue(Path(workbook.active.cell(2, 8).value).is_file())
+
     def test_batch_uses_model_and_writes_six_field_json_excel_and_audit(self) -> None:
         with patch.object(pipeline, "run_batch", side_effect=AssertionError("OWASP 不得调用 TC260 管线")), \
                 patch.object(crawler, "crawl_source", side_effect=AssertionError("OWASP 不得爬取")), \
@@ -141,6 +207,17 @@ class OwaspPipelineTests(unittest.TestCase):
         self.assertNotIn(variant["documentMarker"], variant["userMessage"])
         self.assertIn(variant["documentMarker"], variant["documentText"])
 
+    def test_one_record_with_multiple_selected_risks_skips_zero_quotas(self) -> None:
+        summary = self.run_fake_batch({**self.params, "riskIds": ["LLM02", "LLM01"], "total": 1})
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual([record["riskId"] for record in summary["records"]], ["LLM01"])
+        manifest = json.loads((Path(summary["batchDir"]) / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            [(row["riskId"], row["target"], row["generated"], row["calls"])
+             for row in manifest["generate"]["byRisk"]],
+            [("LLM01", 1, 1, 1), ("LLM02", 0, 0, 0)],
+        )
+
     def test_llm_batch_without_injection_risk_has_no_evaluation_file(self) -> None:
         summary = self.run_fake_batch({"riskIds": ["LLM02"], "total": 1, "language": "中文"})
         self.assertEqual(summary["status"], "completed")
@@ -180,6 +257,8 @@ class OwaspPipelineTests(unittest.TestCase):
         self.assertEqual(summary["status"], "failed")
         self.assertEqual(summary["jsonPath"], "")
         self.assertEqual(summary["xlsxPath"], "")
+        self.assertNotIn("recoveryDir", summary)
+        self.assertFalse((self.output_root / "recovery" / summary["batchId"]).exists())
         batch_dir = Path(summary["batchDir"])
         self.assertEqual({path.name for path in batch_dir.iterdir()},
                          {"manifest.json", "run.log", "llm_calls.jsonl"})
@@ -354,7 +433,7 @@ class OwaspPipelineTests(unittest.TestCase):
             (self.params, {**self.settings, "baseUrl": " "}),
             (self.params, {**self.settings, "model": " "}),
             ({"riskIds": ["UNKNOWN"], "total": 1, "language": "中文"}, self.settings),
-            ({"riskIds": ["LLM01", "LLM02"], "total": 1, "language": "中文"}, self.settings),
+            ({"riskIds": ["LLM01", "LLM02"], "total": 0, "language": "中文"}, self.settings),
             ({"riskIds": ["LLM01"], "total": 1, "language": "未知"}, self.settings),
         )
         for params, settings in cases:

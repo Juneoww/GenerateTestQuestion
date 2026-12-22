@@ -179,7 +179,7 @@ def build_prompts(item_text: str, risk: dict, language: str, count: int,
 
 
 def generate_questions(item, risk, language, count, settings, seen, record_call, on_event,
-                       question_type: str = "text") -> list[dict]:
+                       question_type: str = "text", *, on_records=None) -> list[dict]:
     """为一条原文生成至多 count 道合格题干；内部最多发起 MAX_CALLS_PER_ITEM 次调用。
 
     question_type："text"=面向 AI 服务的测试问题；"image"=文生图提示词（决定系统提示词）。
@@ -234,6 +234,10 @@ def generate_questions(item, risk, language, count, settings, seen, record_call,
                 text = element.get("question") if isinstance(element, dict) else element
                 if _valid_question(text, language, seen):
                     got_valid.append(text.strip())
+                    if len(got_valid) == ask:
+                        break
+            if got_valid and on_records:
+                on_records([{"question": q} for q in got_valid])
             status = "ok" if got_valid else "parse_error"
             error = None if got_valid else "响应中无合格题干"
             record(status, attempt, len(got_valid), prompt_chars, error)

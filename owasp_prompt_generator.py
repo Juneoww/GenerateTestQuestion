@@ -354,12 +354,13 @@ def generate_prompt_records(
     record_call: Callable[[dict], None] | None = None,
     on_event: Callable[[dict], None] | None = None,
     framework: str = LLM_FRAMEWORK,
+    on_records: Callable[[list[dict[str, str]]], None] | None = None,
 ) -> list[dict[str, str]]:
     """按风险配额调用模型，筛选合格候选，再按目录顺序轮转输出。"""
     canonical = _canonical_risk_ids(risk_ids, framework)
     by_id = {risk["riskId"]: risk for risk in catalog_for(framework)}
-    if type(total) is not int or total < len(canonical):
-        raise ValueError(f"生成数量必须是至少 {len(canonical)} 的整数。")
+    if type(total) is not int or total < 1:
+        raise ValueError("生成数量必须是正整数。")
     normalized_language = _normalize_language(language)
     agentic = framework == AGENTIC_FRAMEWORK
     per_call_limit = max(1, int(settings["maxQuestionsPerItem"]))
@@ -440,6 +441,9 @@ def generate_prompt_records(
                                     f"{reason}×{count}" for reason, count in rejected.most_common(4)
                                 ) or "无候选记录"
                                 error = f"响应中无合格记录：{reasons}"[:240]
+                # 已通过校验和去重的本轮结果先持久化，后续日志写入或请求异常也可恢复。
+                if got and on_records is not None:
+                    on_records(got)
                 if record_call is not None:
                     record_call({
                         "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),

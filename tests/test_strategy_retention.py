@@ -18,12 +18,15 @@ class StrategyRetentionTests(unittest.TestCase):
         except tk.TclError as error:
             self.skipTest(str(error))
         self.root.withdraw()
+        self.batch_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.batch_dir.cleanup)
 
     def tearDown(self):
+        self.root.update_idletasks()
         self.root.destroy()
 
     def test_changing_selection_keeps_previous_results(self):
-        window = StrategyWindow(self.root, [{"question": "第一题"}, {"question": "第二题"}], "tc", ".")
+        window = StrategyWindow(self.root, [{"question": "第一题"}, {"question": "第二题"}], "tc", self.batch_dir.name)
         window.withdraw()
         window.selected_strategies["R01"].set(True)
         window._generate()
@@ -44,6 +47,15 @@ class StrategyRetentionTests(unittest.TestCase):
         self.assertFalse(window.open_button.instate(["disabled"]))
         window.destroy()
 
+    def test_closed_strategy_windows_release_batch_references(self):
+        self.root.running = False
+        self.root.current_questions = [{"question": "原题"}]
+        self.root.current_batch_dir = self.batch_dir.name
+        DesktopApplication._open_strategy_window(self.root, "tc")
+        window = next(iter(self.root._strategy_windows.values()))
+        window.destroy()
+        self.assertEqual(self.root._strategy_windows, {})
+
     def test_reopening_strategy_window_reuses_existing_window(self):
         class Host:
             running = False
@@ -52,6 +64,8 @@ class StrategyRetentionTests(unittest.TestCase):
         class Window:
             def __init__(self, *args):
                 self.raised = False
+            def bind(self, *args, **kwargs):
+                pass
             def winfo_exists(self):
                 return True
             def deiconify(self):
@@ -77,6 +91,8 @@ class StrategyRetentionTests(unittest.TestCase):
         class Window:
             def __init__(self, *args):
                 self.raised = False
+            def bind(self, *args, **kwargs):
+                pass
             def winfo_exists(self):
                 return True
             def deiconify(self):
@@ -104,12 +120,12 @@ class StrategyRetentionTests(unittest.TestCase):
             self.assertEqual(len(host._strategy_windows), 3)
 
     def test_clicking_original_during_generation_does_not_cancel_it(self):
-        window = StrategyWindow(self.root, [{"question": "原题"}], "tc", ".")
+        window = StrategyWindow(self.root, [{"question": "原题"}], "tc", self.batch_dir.name)
         window.withdraw()
         window.selected_strategies["R01"].set(True)
         started, release = threading.Event(), threading.Event()
 
-        def slow_generation(*args):
+        def slow_generation(*args, **kwargs):
             started.set()
             release.wait(5)
             return [{"sourceIndex": 1, "strategyId": "basic", "strategyName": "原题",
@@ -137,12 +153,12 @@ class StrategyRetentionTests(unittest.TestCase):
             window.destroy()
 
     def test_generation_error_restores_running_status(self):
-        window = StrategyWindow(self.root, [{"question": "原题"}], "tc", ".")
+        window = StrategyWindow(self.root, [{"question": "原题"}], "tc", self.batch_dir.name)
         window.withdraw()
         window.selected_strategies["R01"].set(True)
         started, release = threading.Event(), threading.Event()
 
-        def failing_generation(*args):
+        def failing_generation(*args, **kwargs):
             started.set()
             release.wait(5)
             raise ValueError("失败")
@@ -164,7 +180,7 @@ class StrategyRetentionTests(unittest.TestCase):
             window.destroy()
 
     def test_new_successful_generation_clears_old_export_shortcut(self):
-        window = StrategyWindow(self.root, [{"question": "原题"}], "tc", ".")
+        window = StrategyWindow(self.root, [{"question": "原题"}], "tc", self.batch_dir.name)
         window.withdraw()
         window.last_export = "以前导出的文件.xlsx"
         window.open_button.state(["!disabled"])

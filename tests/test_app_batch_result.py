@@ -6,6 +6,7 @@
 用法: .venv/Scripts/python -m unittest discover -s tests -p test_app_batch_result.py -v
 """
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -42,6 +43,74 @@ class BatchResultUiTests(unittest.TestCase):
             "questionCount": 0, "zhCount": 0, "enCount": 0, "questions": [], "shortage": [],
             "status": "failed", "error": "所有选中来源抓取失败，未调用模型。",
         }
+
+    def test_quantity_can_be_smaller_than_selection_or_larger_than_1000(self):
+        self.window._select_sites(None, True)
+        self.window._select_all_risks()
+        settings = {"baseUrl": "https://example.test", "model": "test",
+                    "imageBaseUrl": "https://example.test", "imageModel": "test"}
+        with patch.object(app.storage, "load_settings", return_value=settings), \
+                patch.object(app.storage, "save_settings"), patch.object(app.messagebox, "showwarning"), \
+                patch.object(self.window, "_launch_generation") as launch:
+            for mode in ("text", "image"):
+                self.window.question_type_var.set(mode)
+                for count in (1, 1001):
+                    with self.subTest(mode=mode, count=count):
+                        launch.reset_mock()
+                        self.window.total_var.set(str(count))
+                        self.window.start_button.invoke()
+                        launch.assert_called_once()
+                        params = launch.call_args.args[2]
+                        self.assertEqual(params["total"], count)
+                        self.assertEqual(params["questionType"], mode)
+                        self.assertGreater(len(params["riskIds"]), 1)
+
+    def test_invalid_quantity_disables_start_until_corrected(self):
+        self.window._select_sites(None, True)
+        self.window._select_all_risks()
+        for value in ("0", "-1", "1.5", "", "abc"):
+            with self.subTest(value=value):
+                self.window.total_var.set(value)
+                self.assertTrue(self.window.start_button.instate(["disabled"]))
+                self.assertIn("正整数", self.window.go_hint.cget("text"))
+        self.window.total_var.set("9")
+        self.assertTrue(self.window.start_button.instate(["!disabled"]))
+        self.assertIn("9 题", self.window.go_hint.cget("text"))
+
+    def test_large_result_tables_yield_and_replace_independently(self):
+        window = self.window
+        window.current_questions = [dict(self.question, seq=i) for i in range(1, 801)]
+        window._populate_question_tree()
+        self.assertGreater(len(window.question_tree.get_children()), 0)
+        self.assertLess(len(window.question_tree.get_children()), 800)
+        self.assertEqual(window.question_tree.selection(), ("1",))
+        for page in (window, window.agentic_page):
+            page.owasp_records = [dict.fromkeys(app.PROMPT_RECORD_KEYS, str(i)) for i in range(500)]
+            window._populate_owasp_result_tree(page)
+            self.assertGreater(len(page.owasp_result_tree.get_children()), 0)
+            self.assertLess(len(page.owasp_result_tree.get_children()), 500)
+        window.current_questions = [dict(self.question, seq=42)]
+        window._populate_question_tree()
+        window.owasp_records = []
+        window._populate_owasp_result_tree()
+        remaining = window.agentic_page.owasp_result_tree
+        deadline = time.monotonic() + 3
+        while len(remaining.get_children()) < 500 and time.monotonic() < deadline:
+            window.update()
+        self.assertEqual(remaining.get_children(), tuple(map(str, range(1, 501))))
+        self.assertEqual(window.question_tree.get_children(), ("42",))
+        self.assertEqual(window.owasp_result_tree.get_children(), ())
+        window.agentic_page.owasp_records = []
+        window._populate_owasp_result_tree(window.agentic_page)
+
+    def test_destroying_a_tree_cancels_its_pending_render(self):
+        tree = app.ttk.Treeview(self.window)
+        self.window._render_result_rows(tree, ((str(i), (i,)) for i in range(1000)))
+        scheduled = self.window._result_render_jobs[tree]
+        self.assertIn(scheduled, self.window.tk.call("after", "info"))
+        tree.destroy()
+        self.assertNotIn(scheduled, self.window.tk.call("after", "info"))
+        self.assertNotIn(tree, self.window._result_render_jobs)
 
     def test_failed_batch_shows_error_clears_old_detail_and_keeps_logs_accessible(self):
         with patch.object(app.messagebox, "showerror") as error, \

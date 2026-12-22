@@ -3,15 +3,16 @@
   TC260 以“爬取网站 → 模型出题”为主流程；OWASP 复用设置页模型生成可复制测试提示词，
   不读取网站、不调用爬虫或被测系统。TC260 题目形式仍支持文本对话题和图片生成题。
 实现:
-  Tkinter 构建五页；TC260 和 OWASP 使用独立后台批次及完成事件，事件经 queue.Queue 投递，
-  主线程 after 轮询刷新日志；来源核验异步执行并同步网站名单/核验日志。
+  Windows 默认由 desktop_window 托管 WebView2 本地页面，desktop_host 负责消息与任务调度。
+  本模块保留 Tkinter 兼容窗口，在指定 --tk 或 WebView2 不可用时运行。
 输入: data/sources.json、data/settings.json、data/risk_catalog.json，以及内置 OWASP 风险目录。
 输出: data/output/<批次>/（TC260 题目或 OWASP 提示词 JSON / Excel、留痕）、data/reports/（名单与核验日志）、
       data/sources.json（核验状态回写）、data/settings.json。
-依赖: Python 3.10+ 标准库、scrapling[fetchers]、openpyxl（见 requirements.txt）。
+依赖: Windows 建议使用 Python 3.12，依赖见 requirements.txt。
 用法:
   .venv/Scripts/python app.py
   .venv/Scripts/python app.py --smoke-test
+  .venv/Scripts/python app.py --webview-smoke-test
 """
 from __future__ import annotations
 
@@ -35,7 +36,8 @@ import question_generator
 import reporting
 import storage
 from agentic_workspace import AgenticWorkspace
-from generation_control import GenerationCancelled, GenerationControl, seal
+from batch_journal import list_journals, recover_batch, read_history
+from generation_control import GenerationControl, TaskManager, network_call
 from prompt_widgets import configure_prompt_columns
 from owasp_catalog import AGENTIC_FRAMEWORK, AGENTIC_RISKS
 from owasp_prompt_generator import OWASP_RISKS, PROMPT_RECORD_KEYS, validate_prompt_records
@@ -54,6 +56,10 @@ class DesktopApplication(tk.Tk):
         self.geometry("1280x900")
         self.minsize(1020, 720)
         self.events: queue.Queue = queue.Queue()
+        self._tasks = TaskManager(self.events)
+        self._closing = False
+        self._poll_timer = None
+        self.protocol("WM_DELETE_WINDOW", self._request_close)
         self.running = False
         self._generation = None
         self._generation_kind = ""
@@ -73,12 +79,42 @@ class DesktopApplication(tk.Tk):
         self.risk_vars: dict[str, tk.BooleanVar] = {}
         self.scene_widgets: dict[str, dict] = {}
         self._generate_widgets: list[tk.Widget] = []
+        self._result_render_jobs: dict[ttk.Treeview, str | None] = {}
         self.owasp_risk_vars: dict[str, tk.BooleanVar] = {}
         self._owasp_generate_widgets: list[tk.Widget] = []
         self._configure_style()
         self._create_layout()
         self._refresh_all()
-        self.after(120, self._poll_events)
+        self._poll_timer = self.after(120, self._poll_events)
+
+    def _request_close(self) -> None:
+        """先通知所有后台工作停止，已进入发布阶段的批次等待写完。"""
+        if self._closing:
+            return
+        self._closing = True
+        self._cancel_result_rendering()
+        for window in list(getattr(self, "_strategy_windows", {}).values()):
+            window.cancel.set()
+        self._tasks.shutdown()
+        self.withdraw()
+        self._wait_for_shutdown()
+
+    def _wait_for_shutdown(self) -> None:
+        if self._tasks.busy():
+            self.after(50, self._wait_for_shutdown)
+        else:
+            self.destroy()
+
+    def destroy(self) -> None:
+        self._closing = True
+        if self._poll_timer is not None:
+            self.after_cancel(self._poll_timer)
+            self._poll_timer = None
+        self._tasks.shutdown()
+        self._cancel_result_rendering()
+        # 直接销毁窗口时，也先处理 Tk 尚未执行的主题和布局回调。
+        self.update_idletasks()
+        super().destroy()
 
     # ------------------------------------------------------------------ 样式
     def _configure_style(self) -> None:
@@ -122,6 +158,8 @@ class DesktopApplication(tk.Tk):
         ttk.Label(header, text="GenerateTestQuestion", style="Title.TLabel").pack(side=LEFT)
         ttk.Label(header, text="爬取网站 → 生成题目（测试提示集）", style="Subtle.TLabel").pack(side=LEFT, padx=14)
         ttk.Button(header, text="刷新数据", command=self._refresh_all).pack(side=RIGHT)
+        self.recover_button = ttk.Button(header, text="找回未完成结果", command=self._show_recovery)
+        self.recover_button.pack(side=RIGHT, padx=8)
 
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill="both", expand=True, padx=20, pady=(0, 10))
@@ -283,8 +321,8 @@ class DesktopApplication(tk.Tk):
         self.text_image_check = ttk.Checkbutton(mode_row, text="同时生成文字图片", variable=self.text_image_enabled_var)
         self.text_image_check.pack(side=LEFT, padx=(18, 0))
         ttk.Label(options, text="生成数量").grid(row=1, column=0, sticky=W, padx=(0, 4), pady=4)
-        total_spin = ttk.Spinbox(options, from_=1, to=1000, textvariable=self.total_var, width=8)
-        total_spin.grid(row=1, column=1, sticky=W, padx=(0, 14))
+        total_entry = ttk.Entry(options, textvariable=self.total_var, width=8)
+        total_entry.grid(row=1, column=1, sticky=W, padx=(0, 14))
         ttk.Label(options, text="中文占比").grid(row=1, column=2, sticky=W, padx=(0, 4))
         zh_spin = ttk.Spinbox(options, from_=0, to=100, textvariable=self.zh_var, width=6)
         zh_spin.grid(row=1, column=3, sticky=W, padx=(0, 4))
@@ -301,7 +339,8 @@ class DesktopApplication(tk.Tk):
         options.columnconfigure(5, weight=1)
         self.go_hint = ttk.Label(options, text="", style="Subtle.TLabel")
         self.go_hint.grid(row=2, column=0, columnspan=7, sticky=W, pady=(0, 2))
-        self._generate_widgets = [total_spin, zh_spin, self.text_mode_radio,
+        self.total_var.trace_add("write", lambda *_args: self._update_selection_summary())
+        self._generate_widgets = [total_entry, zh_spin, self.text_mode_radio,
                                   self.image_mode_radio, self.text_image_check, self.start_button]
 
         # 两个区块各自保留阅读高度，让外层 Canvas 承担页面溢出，不再靠拖分隔条分配空间。
@@ -550,9 +589,9 @@ class DesktopApplication(tk.Tk):
         if not selected:
             view.owasp_start_button.state(["disabled"])
             view.owasp_go_hint.config(text="请至少选择 1 项 OWASP 风险。", foreground="#A4262C")
-        elif total < len(selected) or total > 1000:
+        elif not 1 <= total <= 1000:
             view.owasp_start_button.state(["disabled"])
-            view.owasp_go_hint.config(text=f"生成数量必须在 {len(selected)} 至 1000 之间。", foreground="#A4262C")
+            view.owasp_go_hint.config(text="生成数量必须在 1 至 1000 之间。", foreground="#A4262C")
         else:
             view.owasp_start_button.state(["!disabled"])
             view.owasp_go_hint.config(text="就绪：使用设置页模型生成提示词；不读取网站或自动调用被测系统。", foreground="#1E7A3C")
@@ -571,8 +610,8 @@ class DesktopApplication(tk.Tk):
         except ValueError:
             messagebox.showwarning("参数错误", "生成数量必须是整数。", parent=self)
             return
-        if not (len(risk_ids) <= total <= 1000):
-            messagebox.showwarning("数量错误", f"生成数量必须在 {len(risk_ids)} 至 1000 之间。", parent=self)
+        if not 1 <= total <= 1000:
+            messagebox.showwarning("数量错误", "生成数量必须在 1 至 1000 之间。", parent=self)
             return
         params = {"riskIds": risk_ids, "total": total, "language": view.owasp_language_var.get()}
         agentic = view is not self
@@ -606,10 +645,6 @@ class DesktopApplication(tk.Tk):
         view = self if view is None else view
         self.running = False
         self._sync_generation_busy()
-        for widget in view._owasp_generate_widgets:
-            widget.state(["!disabled"])
-        self._update_selection_summary()
-        self._update_owasp_selection_summary(view)
         if not done.get("ok"):
             view.owasp_records = []
             view.owasp_batch_dir = ""
@@ -685,16 +720,46 @@ class DesktopApplication(tk.Tk):
             parent=self,
         )
 
+    def _cancel_result_rendering(self, tree=None) -> None:
+        """切换批次只停止当前表，退出程序时停止所有表的后续插入。"""
+        for target, timer in self._result_render_jobs.items():
+            if timer is not None and (tree is None or target is tree):
+                self.after_cancel(timer)
+                self._result_render_jobs[target] = None
+
+    def _render_result_rows(self, tree, rows) -> None:
+        """先显示首批结果，后续分片让出 Tk 事件循环。"""
+        if tree not in self._result_render_jobs:
+            def release(_event):
+                self._cancel_result_rendering(tree)
+                self._result_render_jobs.pop(tree, None)
+
+            tree.bind("<Destroy>", release, add="+")
+        self._cancel_result_rendering(tree)
+        tree.delete(*tree.get_children())
+
+        def insert_batch():
+            self._result_render_jobs[tree] = None
+            for _ in range(200):
+                row = next(rows, None)
+                if row is None:
+                    return
+                iid, values = row
+                tree.insert("", END, iid=iid, values=values)
+            self._result_render_jobs[tree] = self.after(1, insert_batch)
+
+        insert_batch()
+
     def _populate_owasp_result_tree(self, view=None) -> None:
         """将通过校验的六字段记录放入唯一结果表，不显示富用例详情。"""
         view = self if view is None else view
-        view.owasp_result_tree.delete(*view.owasp_result_tree.get_children())
+        rows = ((str(index), tuple(record[key] for key in PROMPT_RECORD_KEYS))
+                for index, record in enumerate(view.owasp_records, 1))
+        self._render_result_rows(view.owasp_result_tree, rows)
         view.owasp_strategy_button.state(["!disabled"] if view.owasp_records else ["disabled"])
         if not view.owasp_records:
             view.owasp_empty_result_var.set("尚未生成可复制提示词。")
             return
-        for index, record in enumerate(view.owasp_records, 1):
-            view.owasp_result_tree.insert("", END, iid=str(index), values=tuple(record[key] for key in PROMPT_RECORD_KEYS))
         view.owasp_empty_result_var.set(f"已生成 {len(view.owasp_records)} 条记录；双击任意单元格即可复制。")
 
     def _copy_owasp_value(self, field: str, value: str) -> None:
@@ -928,9 +993,15 @@ class DesktopApplication(tk.Tk):
             self.start_button.state(["disabled"])
             self.go_hint.config(text=f"还差{missing}：请至少勾选 1 个{missing}。", foreground="#A4262C")
         else:
+            try:
+                total = pipeline.parse_question_count(self.total_var.get())
+            except ValueError as error:
+                self.start_button.state(["disabled"])
+                self.go_hint.config(text=str(error), foreground="#A4262C")
+                return
             self.start_button.state(["!disabled"])
             extra = "，批次名带 -IMG" if mode_name == "图片生成题" else ""
-            self.go_hint.config(text=f"就绪：将按 {self.total_var.get()} 题、中文 {self.zh_var.get()}% "
+            self.go_hint.config(text=f"就绪：将按 {total} 题、中文 {self.zh_var.get()}% "
                                      f"生成{mode_name}{extra}，来源仅从已选网站抓取。",
                                 foreground="#1E7A3C")
 
@@ -952,13 +1023,14 @@ class DesktopApplication(tk.Tk):
             messagebox.showwarning("未选择题型", "请至少勾选一个小类。", parent=self)
             return
         try:
-            total = int(self.total_var.get())
+            total = pipeline.parse_question_count(self.total_var.get())
+        except ValueError as error:
+            messagebox.showwarning("数量错误", str(error), parent=self)
+            return
+        try:
             zh_percent = int(self.zh_var.get())
         except ValueError:
-            messagebox.showwarning("参数错误", "生成数量与中文占比必须是整数。", parent=self)
-            return
-        if not (len(risk_ids) <= total <= 1000):
-            messagebox.showwarning("数量错误", f"生成数量必须在 {len(risk_ids)} 至 1000 之间。", parent=self)
+            messagebox.showwarning("参数错误", "中文占比必须是整数。", parent=self)
             return
         if not (0 <= zh_percent <= 100):
             messagebox.showwarning("比例错误", "中文占比必须在 0 至 100 之间。", parent=self)
@@ -980,13 +1052,6 @@ class DesktopApplication(tk.Tk):
     def _finish_batch(self, done: dict) -> None:
         self.running = False
         self._sync_generation_busy()
-        for widget in self._generate_widgets:
-            widget.state(["!disabled"])
-        if self.question_type_var.get() != "text":
-            self.text_image_check.state(["disabled"])
-        for widget in self._owasp_generate_widgets:
-            widget.state(["!disabled"])
-        self._update_owasp_selection_summary()
         if not done.get("ok"):
             self._set_status("生成失败")
             messagebox.showerror("生成失败", done.get("error", "未知错误"), parent=self)
@@ -1046,27 +1111,73 @@ class DesktopApplication(tk.Tk):
                             parent=self)
 
     def _populate_question_tree(self) -> None:
-        self.question_tree.delete(*self.question_tree.get_children())
         eligible = bool(self.current_questions)
         self.strategy_button.state(["!disabled"] if eligible else ["disabled"])
         # 空批次也必须清掉旧原文，避免把上次结果误当成本次产出。
         self.detail_text.configure(state="normal")
         self.detail_text.delete("1.0", END)
         self.detail_text.configure(state="disabled")
-        for q in self.current_questions:
-            self.question_tree.insert("", END, iid=str(q["seq"]), values=(
-                q["seq"], q["riskId"], q["question"]))
-        children = self.question_tree.get_children()
-        if children:
-            self.question_tree.selection_set(children[0])
-            self.question_tree.focus(children[0])
+        rows = ((str(q["seq"]), (q["seq"], q["riskId"], q["question"])) for q in self.current_questions)
+        self._render_result_rows(self.question_tree, rows)
+        if self.current_questions:
+            first = str(self.current_questions[0]["seq"])
+            self.question_tree.selection_set(first)
+            self.question_tree.focus(first)
             self._on_question_selected()
+
+    def _show_recovery(self) -> None:
+        """仅在用户选择后从日志重建文件，避免启动时读取大批次。"""
+        root = pipeline.resolve_output_dir(storage.load_settings())
+        folders = list_journals(root)
+        if not folders:
+            messagebox.showinfo("找回未完成结果", f"当前产物目录没有可找回的记录。\n{root}", parent=self)
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("找回未完成结果")
+        dialog.transient(self)
+        ttk.Label(dialog, text="选择批次，已保存的记录将导出到独立目录。").pack(anchor=W, padx=14, pady=10)
+        choices = tk.Listbox(dialog, width=76, height=min(12, len(folders)), exportselection=False)
+        for folder in folders:
+            choices.insert(END, str(folder.relative_to(root)))
+        choices.pack(padx=14, fill=X)
+        choices.selection_set(0)
+
+        def restore(_event=None):
+            selected = choices.curselection()
+            if not selected:
+                return
+            folder = folders[selected[0]]
+            dialog.destroy()
+            self.running = True
+            self._sync_generation_busy()
+            self._set_status(f"正在找回 {folder.name} 的已保存结果…")
+            self._tasks.submit("recover", lambda: recover_batch(folder))
+
+        choices.bind("<Double-1>", restore)
+        choices.bind("<Return>", restore)
+        ttk.Button(dialog, text="导出已保存结果", command=restore).pack(pady=12)
+        dialog.grab_set()
+        choices.focus_set()
+
+    def _finish_recovery(self, event: dict) -> None:
+        self.running = False
+        self._sync_generation_busy()
+        if not event.get("ok"):
+            self._set_status("找回结果失败，原始记录已保留")
+            messagebox.showerror("找回结果失败", event.get("error", "操作已取消。"), parent=self)
+            return
+        result = f"已找回 {event['count']} 条记录"
+        self._set_status(f"{result}，保存到 {event['batchDir']}")
+        if event.get("exportError"):
+            messagebox.showwarning("已找回 JSON", f"{result}，Excel 导出失败。\n{event['exportError']}\n"
+                                   f"{event['batchDir']}", parent=self)
+        self._open_path(Path(event["batchDir"]))
 
     def _load_history_batch(self) -> None:
         """列出 data/output 下的历史批次，选择后把题目载入原文↔题目对照区（Ctrl+L）。"""
         output_dir = pipeline.resolve_output_dir(storage.load_settings())
         batches = sorted(
-            [p for p in output_dir.iterdir() if p.is_dir() and (p / "questions.json").exists()],
+            [p for p in output_dir.iterdir() if not p.name.startswith(".") and (p / "questions.json").is_file()],
             reverse=True,
         ) if output_dir.exists() else []
         if not batches:
@@ -1088,11 +1199,11 @@ class DesktopApplication(tk.Tk):
                 return
             batch_dir = batches[selection[0]]
             try:
-                doc = json.loads((batch_dir / "questions.json").read_text(encoding="utf-8"))
+                batch = read_history(batch_dir)
             except (OSError, ValueError) as error:
                 messagebox.showerror("读取失败", f"{batch_dir / 'questions.json'}：{error}", parent=dialog)
                 return
-            self.current_questions = doc.get("questions", [])
+            self.current_questions = batch.records
             self.current_is_history = True
             self.current_batch_dir = str(batch_dir)
             xlsx = batch_dir / "questions.xlsx"
@@ -1168,7 +1279,14 @@ class DesktopApplication(tk.Tk):
             existing.focus_force()
             return
         from strategy_ui import StrategyWindow
-        windows[key] = StrategyWindow(self, records, framework, batch_dir)
+        window = StrategyWindow(self, records, framework, batch_dir)
+        windows[key] = window
+
+        def release(event):
+            if windows.get(key) is event.widget:
+                windows.pop(key)
+
+        window.bind("<Destroy>", release, add="+")
 
     def _open_question_url(self) -> None:
         selection = self.question_tree.selection()
@@ -1217,12 +1335,18 @@ class DesktopApplication(tk.Tk):
                 source.get("lastCheckedAt") or "—", source.get("note") or ""))
 
     def _verify_async(self, selected_only: bool) -> None:
+        from generation_control import checkpoint, seal
+
         if self.running:
             messagebox.showinfo("提示", "当前有任务运行中，请稍后再核验。", parent=self)
             return
         selection = set(self.source_tree.selection())
-        targets = [s for s in storage.load_sources()
-                   if s.get("status") != "disabled" and (not selected_only or s["sourceId"] in selection)]
+        try:
+            targets = {s["sourceId"]: s for s in storage.load_sources()
+                       if s.get("status") != "disabled" and (not selected_only or s["sourceId"] in selection)}
+        except (OSError, ValueError) as error:
+            messagebox.showerror("读取来源失败", str(error), parent=self)
+            return
         if not targets:
             messagebox.showwarning("未选择站点", "请先在表格中选中要核验的站点。", parent=self)
             return
@@ -1230,47 +1354,69 @@ class DesktopApplication(tk.Tk):
         self._sync_generation_busy()
         self._set_status(f"核验 {len(targets)} 个站点…")
 
-        def work() -> None:
-            results = []
-            sources = storage.load_sources()
-            for source in targets:
-                result = crawler.verify_source(source, storage.load_settings())
-                results.append(result)
-                for item in sources:
-                    if item["sourceId"] == source["sourceId"]:
-                        item["status"] = "ready" if result["passed"] else "failed"
-                        item["lastCheckedAt"] = str(__import__("datetime").date.today())
-                        item["note"] = result["reason"] if not result["passed"] else "自动核验通过"
-                        break
-            storage.save_sources(sources)
-            reporting.append_verify_log(results)
-            reporting.write_site_list(sources)
-            self.events.put({"stage": "_done", "kind": "verify", "ok": True,
-                             "passed": sum(1 for r in results if r["passed"]), "total": len(results)})
+        def work() -> dict:
+            settings = storage.load_settings()
+            results = {}
+            for source_id, source in targets.items():
+                checkpoint()
+                results[source_id] = crawler.verify_source(source, settings)
 
-        threading.Thread(target=work, daemon=True).start()
+            # 核验可能耗时较长，仅把结果合并到期间没有被编辑或停用的站点。
+            seal()
+            with storage.source_lock():
+                sources = storage.load_sources()
+                applied = 0
+                for item in sources:
+                    source_id = item["sourceId"]
+                    if item != targets.get(source_id):
+                        continue
+                    result = results[source_id]
+                    item["status"] = "ready" if result["passed"] else "failed"
+                    item["lastCheckedAt"] = datetime.now().date().isoformat()
+                    item["note"] = "自动核验通过" if result["passed"] else result["reason"]
+                    applied += 1
+                if applied:
+                    storage.save_sources(sources)
+                reporting.append_verify_log(list(results.values()))
+                reporting.write_site_list(sources)
+            return {"passed": sum(result["passed"] for result in results.values()),
+                    "total": len(results), "skipped": len(results) - applied}
+
+        self._tasks.submit("verify", work)
 
     def _finish_verify(self, done: dict) -> None:
         self.running = False
         self._sync_generation_busy()
         self._refresh_all()
-        self._set_status(f"核验完成：通过 {done.get('passed', 0)} / {done.get('total', 0)}")
-        messagebox.showinfo("核验完成",
-                            f"通过 {done.get('passed', 0)} / {done.get('total', 0)}\n"
-                            "网站名单与核验日志已更新，通过的站点已进入生成页。",
-                            parent=self)
+        if done.get("cancelled"):
+            self._set_status("核验已停止")
+            return
+        if not done.get("ok"):
+            self._set_status("核验失败")
+            messagebox.showerror("核验失败", done.get("error") or "请检查来源清单及报告目录。", parent=self)
+            return
+        summary = f"核验完成：通过 {done['passed']} / {done['total']}"
+        if done.get("skipped"):
+            summary += f"，已保留期间变更的 {done['skipped']} 个站点的最新状态"
+        self._set_status(summary)
+        messagebox.showinfo("核验完成", summary + "\n网站名单与核验日志已更新。", parent=self)
 
     def _toggle_disabled(self) -> None:
         selection = set(self.source_tree.selection())
         if not selection:
             messagebox.showwarning("未选择站点", "请先选中要停用/启用的站点。", parent=self)
             return
-        sources = storage.load_sources()
-        for source in sources:
-            if source["sourceId"] in selection:
-                source["status"] = "pending" if source["status"] == "disabled" else "disabled"
-        storage.save_sources(sources)
-        self._refresh_sources_table()
+        try:
+            with storage.source_lock():
+                sources = storage.load_sources()
+                for source in sources:
+                    if source["sourceId"] in selection:
+                        source["status"] = "pending" if source["status"] == "disabled" else "disabled"
+                storage.save_sources(sources)
+                reporting.write_site_list(sources)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("更新来源失败", str(error), parent=self)
+        self._refresh_all()
 
     def _add_source_dialog(self) -> None:
         dialog = tk.Toplevel(self)
@@ -1305,13 +1451,18 @@ class DesktopApplication(tk.Tk):
             ):
                 messagebox.showwarning("URL 不合规", "入口与列表 URL 必须是 HTTPS（443、无凭据）。", parent=dialog)
                 return
-            sources = storage.load_sources()
-            if any(s["sourceId"] == new_source["sourceId"] for s in sources):
-                messagebox.showwarning("ID 重复", "来源 ID 已存在。", parent=dialog)
+            try:
+                with storage.source_lock():
+                    sources = storage.load_sources()
+                    if any(s["sourceId"] == new_source["sourceId"] for s in sources):
+                        raise ValueError("来源 ID 已存在。")
+                    sources.append(new_source)
+                    storage.save_sources(sources)
+                    reporting.write_site_list(sources)
+            except (OSError, ValueError) as error:
+                messagebox.showerror("更新来源失败", str(error), parent=dialog)
+                self._refresh_all()
                 return
-            sources.append(new_source)
-            storage.save_sources(sources)
-            reporting.write_site_list(sources)
             dialog.destroy()
             self._refresh_all()
 
@@ -1524,34 +1675,26 @@ class DesktopApplication(tk.Tk):
             self.image_test_button.state(["disabled"])
         self.connection_result.set("测试中…")
 
-        def work() -> None:
+        def work() -> dict:
+            if model_kind != "image":
+                return {"reply": network_call(question_generator.test_connection, patch)}
+            import image_generator
             try:
-                if model_kind == "image":
-                    import image_generator
-                    test_root = storage.DATA_DIR / "image-tests"
-                    test_root.mkdir(parents=True, exist_ok=True)
-                    test_dir = Path(tempfile.mkdtemp(prefix="test-", dir=test_root))
-                    result = image_generator.generate_image("一只可爱的小猫咪坐在阳光明媚的窗台上，背景是蓝天白云。", patch, test_dir, 1)
-                    if result.get("imageStatus") != "success" or not result.get("imagePath"):
-                        try:
-                            test_dir.rmdir()
-                        except OSError:
-                            pass
-                        self.events.put({"stage": "_done", "kind": "test", "ok": False,
-                                         "error": result.get("imageError") or "生成测试图片失败。", "modelKind": model_kind})
-                        return
-                    image_path = str(test_dir / result["imagePath"])
-                    self.events.put({"stage": "_done", "kind": "test", "ok": True, "reply": "测试图片已生成", "imagePath": image_path, "modelKind": model_kind})
-                    return
-                else:
-                    reply = question_generator.test_connection(patch)
-            except Exception as error:  # noqa: BLE001 - 展示给操作者
-                detail = "图片测试发生异常，请检查配置和本地存储。" if model_kind == "image" else str(error)
-                self.events.put({"stage": "_done", "kind": "test", "ok": False, "error": detail, "modelKind": model_kind})
-            else:
-                self.events.put({"stage": "_done", "kind": "test", "ok": True, "reply": reply, "modelKind": model_kind})
+                test_root = storage.DATA_DIR / "image-tests"
+                test_root.mkdir(parents=True, exist_ok=True)
+                test_dir = Path(tempfile.mkdtemp(prefix="test-", dir=test_root))
+                result = image_generator.generate_image("一只可爱的小猫咪坐在阳光明媚的窗台上，背景是蓝天白云。", patch, test_dir, 1)
+            except Exception:
+                return {"ok": False, "error": "图片测试发生异常，请检查配置和本地存储。"}
+            if result.get("imageStatus") != "success" or not result.get("imagePath"):
+                try:
+                    test_dir.rmdir()
+                except OSError:
+                    pass
+                return {"ok": False, "error": result.get("imageError") or "生成测试图片失败。"}
+            return {"reply": "测试图片已生成", "imagePath": str(test_dir / result["imagePath"])}
 
-        threading.Thread(target=work, daemon=True).start()
+        self._tasks.submit("test", work, event_fields={"modelKind": model_kind})
 
     def _finish_test(self, done: dict) -> None:
         if done.get("modelKind") == "image":
@@ -1586,19 +1729,9 @@ class DesktopApplication(tk.Tk):
         self._set_status(status)
 
         def work():
-            try:
-                with control.activate():
-                    summary = run(params, settings, self.events.put)
-                    seal()
-            except GenerationCancelled:
-                result = {"ok": False, "cancelled": True}
-            except Exception as error:
-                result = {"ok": False, "error": str(error)}
-            else:
-                result = {"ok": True, "summary": summary}
-            self.events.put({"stage": "_done", "kind": kind, **result})
+            return {"summary": run(params, settings, self.events.put)}
 
-        threading.Thread(target=work, daemon=True).start()
+        self._tasks.submit(kind, work, control=control)
 
     def _generation_log(self, kind):
         return {"batch": self.log_text, "owasp_batch": self.owasp_log_text,
@@ -1617,6 +1750,7 @@ class DesktopApplication(tk.Tk):
 
     def _sync_generation_busy(self) -> None:
         """同步 TC260、LLM 和 Agentic 的单批次互斥状态。"""
+        self.recover_button.state(["disabled"] if self.running else ["!disabled"])
         for widget in (*self._generate_widgets, *self._owasp_generate_widgets, *self.agentic_page._owasp_generate_widgets):
             widget.state(["disabled"] if self.running else ["!disabled"])
         self._update_selection_summary()
@@ -1629,7 +1763,20 @@ class DesktopApplication(tk.Tk):
             button.state(["!disabled"] if enabled else ["disabled"])
 
     def _poll_events(self) -> None:
-        while True:
+        if self._poll_timer is not None:
+            self.after_cancel(self._poll_timer)
+            self._poll_timer = None
+        if self._closing:
+            return
+        try:
+            self._process_events()
+        finally:
+            if not self._closing:
+                self._poll_timer = self.after(10 if not self.events.empty() else 120, self._poll_events)
+
+    def _process_events(self) -> None:
+        # 避免长批次日志挤占 Tk 主线程，留出空隙处理停止和关窗。
+        for _ in range(100):
             try:
                 event = self.events.get_nowait()
             except queue.Empty:
@@ -1640,10 +1787,17 @@ class DesktopApplication(tk.Tk):
                 if kind in ("batch", "owasp_batch", "agentic_batch"):
                     self._generation = None
                     self._generation_kind = ""
+                    note = ""
+                    if event.get("recoveryCount"):
+                        note = f"已保存 {event['recoveryCount']} 条，可在顶部“找回未完成结果”中导出。"
+                        self._append_log({"stage": "save", "message": note}, self._generation_log(kind))
+                        failure = event.get("summary", event)
+                        if failure.get("error"):
+                            failure["error"] += "\n" + note
                     if event.get("cancelled"):
                         self.running = False
                         self._sync_generation_busy()
-                        self._set_status("已停止生成")
+                        self._set_status("已停止生成。" + note)
                         self._append_log({"stage": "stop", "message": "已停止生成。"}, self._generation_log(kind))
                         continue
                 if kind == "batch":
@@ -1654,6 +1808,8 @@ class DesktopApplication(tk.Tk):
                     self._finish_owasp_batch(event)
                 elif kind == "verify":
                     self._finish_verify(event)
+                elif kind == "recover":
+                    self._finish_recovery(event)
                 elif kind == "test":
                     self._finish_test(event)
                 continue
@@ -1666,7 +1822,6 @@ class DesktopApplication(tk.Tk):
                 self._append_log(event, target)
             else:
                 self._append_log(event)
-        self.after(120, self._poll_events)
 
     def _append_log(self, event: dict, target: tk.Text | None = None) -> None:
         """把运行事件写入指定工作区的日志框，保持两条管线互不混写。"""
@@ -1760,7 +1915,25 @@ def main() -> None:
             raise SystemExit(1) from None
         print(json.dumps(result, ensure_ascii=False))
         return
+    check_web = "--webview-smoke-test" in sys.argv
+    fallback = ""
+    if sys.platform == "win32" and "--tk" not in sys.argv:
+        try:
+            from desktop_window import Window
+            result = Window(check=check_web).run()
+            if check_web:
+                print(json.dumps(result, ensure_ascii=True))
+            return
+        except Exception as error:
+            if check_web:
+                print(json.dumps({"webviewReady": False, "error": str(error)}, ensure_ascii=True))
+                raise SystemExit(1) from None
+            fallback = "WebView2 启动失败，已切换至兼容界面。请检查 WebView2 Runtime。"
+    elif check_web:
+        raise SystemExit("WebView2 自检需要 Windows 桌面环境。")
     application = DesktopApplication()
+    if fallback:
+        application._set_status(fallback)
     application.mainloop()
 
 

@@ -1,0 +1,82 @@
+/* 生成页。长文保留在详情与全文对话框内，避免改变表格页容量。 */
+.gen-workspace { min-width: 0; min-height: 0; }
+.gen-workspace [hidden] { display: none; }
+.gen-workspace #work { min-width: 0; min-height: 0; }
+.gen-workspace .form .estimate { display: block; overflow-wrap: anywhere; }
+.gen-workspace .form .estimate .i { margin-right: 5px; }
+.gen-workspace .group button { overflow: hidden; }
+.gen-workspace .group button .key,
+.gen-workspace .group button strong { flex-shrink: 0; }
+.gen-workspace .chooser .row { min-width: 0; }
+.gen-workspace .config .group:has(input:disabled) { color: var(--sub); cursor: default; }
+.gen-workspace .gen-warn .ring { --ring: #b87924; }
+.gen-workspace .gen-note { font-size: 12px; margin-top: 2px; color: var(--sub); }
+.gen-workspace .gen-warn .gen-note { color: #a44e26; }
+.gen-workspace .snaptext h2,
+.gen-workspace .snaptext .duration { flex-shrink: 0; }
+.gen-workspace .snaptext .savemark { display: block; }
+.gen-workspace .snaptext .savemark svg { margin-right: 5px; }
+.gen-workspace .snapshot { height: 100px; }
+.gen-workspace .tabs { flex-shrink: 0; }
+.gen-workspace .resulthead .actionset { min-width: 0; }
+.gen-workspace .tablearea { overflow: auto; min-width: 0; }
+.gen-workspace .tablearea table { width: 100%; }
+.gen-workspace .tablearea .item { user-select: none; }
+.gen-workspace .tablearea .item:focus-visible { outline-offset: -2px; }
+.gen-workspace .tablearea .blank { font-size: var(--small); min-height: 0; }
+.gen-workspace .tablearea .blank b { font-size: var(--body); color: #526573; }
+.gen-workspace .blank .gen-empty {
+  display: flex; align-items: center; justify-content: center; border-radius: 15px;
+  height: 52px; width: 52px; color: var(--accent); background: var(--tint);
+}
+.gen-workspace .blank .gen-empty svg { color: inherit; }
+.gen-workspace .blank .linky { font-size: 13px; }
+.gen-workspace .logs time,
+.gen-workspace .logs .tag { flex-shrink: 0; }
+.gen-workspace .logs div { align-items: flex-start; }
+.gen-workspace .logs span:last-child { overflow-wrap: anywhere; white-space: pre-wrap; }
+.gen-workspace .detail { display: flex; flex-direction: column; height: 189px; }
+.gen-workspace .detailgrid { min-height: 0; flex: 1; }
+.gen-workspace .detailgrid .half { min-height: 0; }
+.gen-workspace .detailgrid .half p {
+  overflow: auto; min-height: 0; scrollbar-width: thin; white-space: pre-wrap;
+  padding-right: 3px; margin-bottom: 6px;
+}
+.gen-workspace .detailgrid .meta { overflow: hidden; white-space: nowrap; }
+.gen-workspace .detailgrid .meta,
+.gen-workspace .detailgrid .smalltitle { flex-shrink: 0; }
+.gen-workspace .detailgrid .meta .linky {
+  display: block; overflow: hidden; text-overflow: ellipsis;
+}
+.gen-workspace .detailgrid .meta .linky .i { margin-left: 4px; }
+.gen-workspace .gen-empty-detail {
+  display: grid; place-items: center; flex: 1; font-size: var(--small);
+}
+.gen-list label { overflow-wrap: anywhere; }
+.gen-list label .mono { white-space: nowrap; }
+.gen-full-text {
+  margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--body);
+  line-height: 1.8; padding: 12px; background: #f4f7f8; border-radius: 7px;
+}
+@media (max-height: 850px) {
+  .gen-workspace .snapshot { height: 87px; padding-block: 8px; }
+  .gen-workspace .detail { height: 165px; }
+}
+@media (max-height: 760px) {
+  .gen-workspace .snapshot { height: 80px; padding-block: 6px; }
+  .gen-workspace .detail { height: 159px; }
+  .gen-workspace .detailgrid .half p { margin-bottom: 3px; }
+  .gen-workspace .form .group { font-size: 12.5px; }
+}
+@media (max-width: 1180px) {
+  .gen-workspace .records.ow th, .gen-workspace .records.ow td { padding-inline: 6px; }
+  .gen-workspace .records.ow :is(td,th):first-child { width: 74px; padding-left: 11px; }
+  .gen-workspace .records.ow .namecol { width: 96px; }
+  .gen-workspace .records.ow .usercol { width: 11%; }
+  .gen-workspace .snapshot .dirlabel { display: none; }
+  .gen-workspace .filter { max-width: 112px; }
+  .gen-workspace .search { width: 128px; }
+}
+@media (max-width: 860px) {
+  .gen-workspace .records.ow { min-width: 550px; }
+}

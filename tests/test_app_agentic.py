@@ -55,17 +55,20 @@ class AgenticUiTests(unittest.TestCase):
         self.window._update_selection_summary()
         self.assertTrue(self.window.start_button.instate(["!disabled"]))
         self.page.owasp_risk_vars["ASI06"].set(True)
+        self.page.owasp_risk_vars["ASI07"].set(True)
         self.page.owasp_total_var.set("1")
         settings = {"baseUrl": "https://example.test/v1", "model": "offline"}
-        with patch.object(app.storage, "load_settings", return_value=settings), patch("threading.Thread") as worker:
+        with patch.object(app.storage, "load_settings", return_value=settings), patch("threading.Thread") as worker, \
+                patch.object(app.messagebox, "showwarning") as warning:
             self.page.start()
+        warning.assert_not_called()
         worker.return_value.start.assert_called_once()
         self.assertTrue(self.window.running)
         self.assertTrue(self.window.owasp_start_button.instate(["disabled"]))
         self.assertTrue(self.window.start_button.instate(["disabled"]))
         with patch.object(app.owasp_pipeline, "run_batch", return_value=self.complete()["summary"]) as run:
             worker.call_args.kwargs["target"]()
-        self.assertEqual(run.call_args.args[0], {"framework": "agentic-2026", "riskIds": ["ASI06"], "total": 1, "language": "中文"})
+        self.assertEqual(run.call_args.args[0], {"framework": "agentic-2026", "riskIds": ["ASI06", "ASI07"], "total": 1, "language": "中文"})
         with patch.object(app.messagebox, "showinfo"):
             self.window._poll_events()
         self.assertFalse(self.window.running)

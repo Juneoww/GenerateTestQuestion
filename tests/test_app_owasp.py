@@ -159,10 +159,11 @@ class OwaspWorkspaceUiTests(unittest.TestCase):
 
     def test_quantity_edit_immediately_rechecks_owasp_start_button(self) -> None:
         self.assertTrue(self.window.owasp_start_button.instate(["!disabled"]))
+        for invalid in ("0", "1001", "1.5"):
+            with self.subTest(invalid=invalid):
+                self.window.owasp_total_var.set(invalid)
+                self.assertTrue(self.window.owasp_start_button.instate(["disabled"]))
         self.window.owasp_total_var.set("1")
-        self.assertTrue(self.window.owasp_start_button.instate(["disabled"]))
-        self.assertIn("2", self.window.owasp_go_hint.cget("text"))
-        self.window.owasp_total_var.set("2")
         self.assertTrue(self.window.owasp_start_button.instate(["!disabled"]))
 
     def test_language_edit_immediately_refreshes_owasp_selection_summary(self) -> None:
@@ -425,7 +426,7 @@ class OwaspWorkspaceUiTests(unittest.TestCase):
         for rejected_input in ("invalid quantity", "missing model"):
             with self.subTest(rejected_input=rejected_input):
                 self._show_previous_owasp_result()
-                self.window.owasp_total_var.set("1" if rejected_input == "invalid quantity" else "2")
+                self.window.owasp_total_var.set("0" if rejected_input == "invalid quantity" else "2")
                 settings = {
                     "baseUrl": "https://example.test/v1",
                     "model": " " if rejected_input == "missing model" else "test-model",

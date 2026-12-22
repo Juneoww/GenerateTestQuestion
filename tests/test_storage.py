@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -12,7 +13,22 @@ import storage
 
 class StorageTests(unittest.TestCase):
     def setUp(self):
-        self.base = Path(tempfile.mkdtemp(prefix="gtq_store_"))
+        directory = tempfile.TemporaryDirectory(prefix="gtq_store_")
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+
+    def test_source_save_failure_does_not_truncate_existing_list(self):
+        storage.save_sources([{"sourceId": "A"}], self.base)
+        with patch("storage.os.fsync", side_effect=OSError("写入失败")):
+            with self.assertRaises(OSError):
+                storage.save_sources([{"sourceId": "B"}], self.base)
+        self.assertEqual(storage.load_sources(self.base)[0]["sourceId"], "A")
+        self.assertEqual(list(self.base.glob("*.tmp")), [])
+
+    def test_broken_source_file_does_not_become_empty_list(self):
+        (self.base / "sources.json").write_text('{"sources": [', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            storage.load_sources(self.base)
 
     def test_sources_defaults_roundtrip(self):
         storage.save_sources([{"sourceId": "A", "name": "站点A", "url": "https://a.com"}], self.base)

@@ -20,6 +20,10 @@ class SplitQuotaTests(unittest.TestCase):
         self.assertEqual(split_language_quota(1, 50), (1, 0))
         self.assertEqual(split_language_quota(3, 50), (2, 1))
 
+    def test_large_odd_target_keeps_half_up_rounding(self):
+        half = 2 ** 53
+        self.assertEqual(split_language_quota(2 * half + 1, 50), (half + 1, half))
+
 
 class AllocateTests(unittest.TestCase):
     def test_remainder_front(self):

@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from concurrent.futures import Future
 from pathlib import Path
 import shutil
+import threading
 from threading import Event, Lock, Thread
 import time
 
@@ -20,11 +21,14 @@ _current = ContextVar("generation_control", default=None)
 
 
 class GenerationControl:
-    def __init__(self):
+    def __init__(self, on_saved=None):
         self.stopped = Event()
         self._lock = Lock()
         self._sealed = False
         self._batch_dir = None
+        self.recovery_dir = None
+        self.saved_count = 0
+        self.on_saved = on_saved
 
     def cancel(self):
         with self._lock:
@@ -58,6 +62,73 @@ def track_batch(directory: Path):
         path = directory.parent.resolve() / directory.name
         if path.resolve() == path:
             control._batch_dir = path
+
+
+def track_recovery(directory: Path | None, count: int, records=None):
+    """恢复文件独立于可清理的暂存目录，供取消和异常事件定位。"""
+    control = _current.get()
+    if control is not None:
+        control.recovery_dir = directory
+        control.saved_count = count
+        if records and control.on_saved:
+            # 主窗口只接收已经完成同步写入的记录。图片阶段会继续更新原字典。
+            control.on_saved(directory.name, count, [dict(row) for row in records])
+
+
+class TaskManager:
+    """统一启动后台任务、传递终态和处理关窗，网络等待由控制器中断。"""
+    def __init__(self, events):
+        self.events = events
+        self._workers = {}
+        self._lock = Lock()
+        self._closing = False
+
+    def submit(self, kind, task, *, control=None, event_fields=None, notify=None):
+        control = control or GenerationControl()
+        emit = notify or self.events.put
+
+        def work():
+            try:
+                try:
+                    with control.activate():
+                        payload = task()
+                        seal()
+                    result = {"ok": True, **(payload or {})}
+                except GenerationCancelled:
+                    result = {"ok": False, "cancelled": True}
+                except BaseException as error:
+                    # 即使第三方库在工作线程调用 sys.exit，也要给界面发送终态。
+                    result = {"ok": False, "error": str(error) or type(error).__name__}
+                if control.recovery_dir:
+                    result.update(recoveryDir=str(control.recovery_dir), recoveryCount=control.saved_count)
+                emit({"stage": "_done", "kind": kind, **(event_fields or {}), **result})
+            finally:
+                with self._lock:
+                    self._workers.pop(worker, None)
+
+        worker = threading.Thread(target=work, daemon=False, name=f"gtq-{kind}")
+        with self._lock:
+            if self._closing:
+                raise RuntimeError("程序正在关闭。")
+            self._workers[worker] = control
+        try:
+            worker.start()
+        except RuntimeError as error:
+            with self._lock:
+                self._workers.pop(worker, None)
+            emit({"stage": "_done", "kind": kind, **(event_fields or {}), "ok": False, "error": str(error)})
+        return worker
+
+    def shutdown(self):
+        with self._lock:
+            self._closing = True
+            controls = list(self._workers.values())
+        for control in controls:
+            control.cancel()
+
+    def busy(self):
+        with self._lock:
+            return bool(self._workers)
 
 
 def checkpoint():

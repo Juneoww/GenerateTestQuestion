@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
+from generation_control import network_call, wait
+
 
 class CrawlError(Exception):
     """列表首页或整站级失败。"""
@@ -57,11 +59,12 @@ def now_iso() -> str:
 def is_safe_url(url: str) -> bool:
     try:
         parts = urlsplit(str(url))
+        port = parts.port
     except ValueError:
         return False
     return (
         parts.scheme == "https"
-        and parts.port in (None, 443)
+        and port in (None, 443)
         and not parts.username
         and not parts.password
         and bool(parts.netloc)
@@ -203,21 +206,14 @@ def build_item(source: dict, url: str, final_url: str, title: str, text: str, ht
     }
 
 
-def _delay(seconds: float) -> None:
-    if seconds > 0:
-        time.sleep(seconds)
-
-
-def _source_list_url(source: dict) -> str:
-    template = str(source.get("listUrlTemplate") or source.get("url") or "")
-    return template.replace("{num}", str(source.get("startPage", 1)))
+def _list_template(source: dict) -> str:
+    """没有翻页模板时，核验和正式抓取都使用入口页。"""
+    return str(source.get("listUrlTemplate") or source.get("url") or "")
 
 
 def _json_content_ok(body: str) -> bool:
-    import json as _json
-
     try:
-        data = _json.loads(body)
+        data = json.loads(body)
     except ValueError:
         return False
     if isinstance(data, list):
@@ -225,6 +221,15 @@ def _json_content_ok(body: str) -> bool:
     if isinstance(data, dict):
         return any(isinstance(v, list) and v for v in data.values())
     return False
+
+
+def _source_links(source: dict, body: str) -> tuple[list[str], int]:
+    """让核验和正式抓取按相同的条目正则、URL 前缀和域名提取详情链接。"""
+    base = str(source.get("itemUrlBase") or source.get("url") or _list_template(source))
+    pattern = str(source.get("itemPattern") or "")
+    if not pattern:
+        return [], 0
+    return extract_links(body, pattern, base, urlsplit(base).netloc.lower())
 
 
 def verify_source(source: dict, settings: dict, fetch_fn=None) -> dict:
@@ -242,14 +247,16 @@ def verify_source(source: dict, settings: dict, fetch_fn=None) -> dict:
         "reason": "",
         "elapsedMs": 0,
     }
-    entry = str(source.get("url") or source.get("listUrlTemplate") or "")
-    if not is_safe_url(entry):
+    template = _list_template(source)
+    entry = str(source.get("url") or template)
+    list_url = template.replace("{num}", str(source.get("startPage", 1)))
+    if not is_safe_url(entry) or not is_safe_url(list_url):
         result["reason"] = "URL 不是 HTTPS（443）或包含凭据"
         result["elapsedMs"] = int((time.perf_counter() - started) * 1000)
         return result
     result["https"] = True
     try:
-        status, body, final_url = fetch_fn(_source_list_url(source), settings)
+        status, body, _ = network_call(fetch_fn, list_url, settings)
     except FetchError as error:
         result["reason"] = f"请求失败：{error}"
         result["elapsedMs"] = int((time.perf_counter() - started) * 1000)
@@ -259,23 +266,17 @@ def verify_source(source: dict, settings: dict, fetch_fn=None) -> dict:
         result["reason"] = f"HTTP {status}"
         result["elapsedMs"] = int((time.perf_counter() - started) * 1000)
         return result
-    if str(source.get("method", "html")) == "json":
-        result["structure"] = _json_content_ok(body)
-        result["content"] = len(normalize_text(body)) >= 50
-        result["reason"] = "" if result["structure"] else "JSON 响应中未定位到条目数组"
+    if source.get("method") == "json" and not _json_content_ok(body):
+        result["reason"] = "JSON 响应中未定位到条目数组"
     else:
-        source_host = urlsplit(entry).netloc.lower()
-        links, _cross = extract_links(
-            body, str(source.get("itemPattern", "")),
-            str(source.get("itemUrlBase") or entry), source_host,
-        )
+        links, _cross = _source_links(source, body)
         result["structure"] = len(links) >= 1
         if result["structure"]:
-            _delay(max(0, settings.get("crawlDelayMs", 500)) / 1000)
+            wait(max(0, settings.get("crawlDelayMs", 500)) / 1000)
             try:
-                detail_status, detail_html, _ = fetch_fn(links[0], settings)
+                detail_status, detail_html, _ = network_call(fetch_fn, links[0], settings)
                 text = extract_text(detail_html)
-                result["content"] = detail_status < 400 and len(text) >= 50
+                result["content"] = 0 < detail_status < 400 and len(text) >= 50
                 if not result["content"]:
                     result["reason"] = "详情页正文不足 50 字"
             except FetchError as error:
@@ -292,7 +293,6 @@ def verify_source(source: dict, settings: dict, fetch_fn=None) -> dict:
 def crawl_source(source: dict, settings: dict, on_event, out_dir: Path,
                  seen_hashes: set[str] | None = None, fetch_fn=None) -> dict:
     """抓取单个来源：列表页翻页 → 详情逐条 → 逐条写 items.jsonl。返回统计（含 items 列表）。"""
-    from generation_control import network_call, wait
     fetch_fn = fetch_fn or _scrapling_fetch
     seen_hashes = seen_hashes if seen_hashes is not None else set()
     started = time.perf_counter()
@@ -303,18 +303,16 @@ def crawl_source(source: dict, settings: dict, on_event, out_dir: Path,
         "crossDomain": 0, "failed": 0, "elapsedMs": 0, "status": "completed",
         "items": [],
     }
-    template = str(source.get("listUrlTemplate") or "")
+    template = _list_template(source)
     if not template or not is_safe_url(template.replace("{num}", "1")):
         stats["status"] = "failed"
         stats["elapsedMs"] = int((time.perf_counter() - started) * 1000)
         raise CrawlError(f"{source.get('sourceId', '')} 的列表 URL 缺失或不是 HTTPS")
-    source_host = urlsplit(str(source.get("itemUrlBase") or source.get("url") or template)).netloc.lower()
     max_items = int(source.get("maxItems", 20))
     out_dir.mkdir(parents=True, exist_ok=True)
     items_path = out_dir / "items.jsonl"
     start_page = int(source.get("startPage", 1))
-    max_pages = int(source.get("maxPages", 1))
-    base_url = str(source.get("itemUrlBase") or source.get("url") or template)
+    max_pages = int(source.get("maxPages", 1)) if "{num}" in template else 1
 
     with items_path.open("a", encoding="utf-8") as fh:
         for page in range(start_page, start_page + max_pages):
@@ -339,7 +337,7 @@ def crawl_source(source: dict, settings: dict, on_event, out_dir: Path,
                           "message": f"第 {page} 页 HTTP {status}，视为已到底"})
                 break
             stats["pages"] += 1
-            links, cross = extract_links(html, str(source.get("itemPattern", "")), base_url, source_host)
+            links, cross = _source_links(source, html)
             stats["crossDomain"] += cross
             if not links:
                 on_event({"stage": "crawl", "level": "info", "sourceId": stats["sourceId"],

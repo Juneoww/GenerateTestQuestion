@@ -82,8 +82,41 @@ class ExtractTests(unittest.TestCase):
 
 class CrawlTests(unittest.TestCase):
     def setUp(self):
-        self.out_dir = Path(tempfile.mkdtemp(prefix="gtq_crawl_"))
+        directory = tempfile.TemporaryDirectory(prefix="gtq_crawl_")
+        self.addCleanup(directory.cleanup)
+        self.out_dir = Path(directory.name)
         self.events = []
+
+    def test_empty_list_template_uses_verified_entry_once(self):
+        source = {**SOURCE, "listUrlTemplate": ""}
+        fetch, calls = make_fetch()
+        self.assertTrue(crawler.verify_source(source, SETTINGS, fetch)["passed"])
+        calls.clear()
+        stats = crawler.crawl_source(source, SETTINGS, self.events.append, self.out_dir, set(), fetch)
+        self.assertEqual(calls.count(source["url"]), 1)
+        self.assertEqual(stats["kept"], 3)
+
+    def test_verify_rejects_an_invalid_list_url_before_connecting(self):
+        source = {**SOURCE, "listUrlTemplate": "http://www.gov.cn/list.html"}
+        fetch, calls = make_fetch()
+        self.assertFalse(crawler.verify_source(source, SETTINGS, fetch)["passed"])
+        self.assertEqual(calls, [])
+
+    def test_verify_json_requires_a_crawlable_detail_link(self):
+        source = {**SOURCE, "method": "json", "itemPattern": r'"link":\s*"([^"]+)"'}
+        body = json.dumps([{"text": "没有任何链接的正文" * 10}])
+        result = crawler.verify_source(source, SETTINGS, lambda url, settings: (200, body, url))
+        self.assertFalse(result["passed"])
+        self.assertIn("链接", result["reason"])
+
+        def fetch(url, settings):
+            if "/art/" in url:
+                return 200, DETAIL_TEMPLATE.format(n=1), url
+            return 200, json.dumps([{"link": "/art/test"}]), url
+
+        self.assertTrue(crawler.verify_source(source, SETTINGS, fetch)["passed"])
+        stats = crawler.crawl_source(source, SETTINGS, self.events.append, self.out_dir, set(), fetch)
+        self.assertEqual(stats["kept"], 1)
 
     def test_crawl_writes_and_dedups(self):
         fetch, calls = make_fetch()

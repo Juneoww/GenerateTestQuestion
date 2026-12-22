@@ -84,7 +84,8 @@ def export_xlsx(questions: list[dict], params: dict, path: Path) -> Path:
             values.extend([q.get("imagePath", ""), q.get("imageStatus", ""), q.get("imageModel", ""), q.get("imageError", "")])
         sheet.append(values)
         if text_image:
-            write_text_image_cells(sheet, index + 1, len(COLUMNS) + 1, q, path.parent, path.parent)
+            write_text_image_cells(sheet, index + 1, len(COLUMNS) + 1, q, path.parent,
+                                   params.get("outputDir", path.parent))
     sheet.freeze_panes = "A2"
     wrap = Alignment(wrap_text=True, vertical="top")
     for row in sheet.iter_rows(min_row=2):

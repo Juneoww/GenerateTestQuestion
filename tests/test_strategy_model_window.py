@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from openpyxl import load_workbook
+from batch_journal import list_journals, read_journal, recover_batch
 from strategy_ui import StrategyWindow, make_variant_rows
 
 
@@ -19,6 +20,7 @@ class ModelVariantWindowTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.addCleanup(self.root.destroy)
+        self.addCleanup(self.root.update_idletasks)
         self.original = '请根据公开手册列出两种可导出格式。'
         self.record = {'seq': 7, 'prompt': self.original, 'language': 'zh', 'assertion': '列出两种格式'}
         self.settings = patch('storage.load_settings', return_value={
@@ -115,6 +117,46 @@ class ModelVariantWindowTests(unittest.TestCase):
         self.assertEqual(len(manifest['results']), 15)
         self.assertNotIn('secret', json.dumps(manifest))
 
+    def test_export_only_removes_the_journal_for_the_displayed_results(self):
+        window = self.window
+        source = Path(self.temp.name)
+        window.selected_strategies['R01'].set(True)
+        with patch('strategy_engine.apply_strategy', return_value={'status': 'generated', 'text': '上次结果'}):
+            window._generate()
+            self.wait_idle()
+        journals = list_journals(source)
+        self.assertEqual(len(journals), 1)
+        first = journals[0]
+        self.assertEqual(read_journal(first).records, window.rows)
+        previous = window.rows
+
+        # 再生成时，在第二项处理前中断。此时新结果应已保存，界面仍然显示上次结果。
+        window.selected_strategies['S01'].set(True)
+        with patch('strategy_engine.apply_strategy', return_value={'status': 'generated', 'text': '本次结果'}), \
+                patch('strategy_model.apply_model_strategy', side_effect=InterruptedError('用户取消')):
+            window._generate()
+            self.wait_idle()
+        self.assertIs(window.rows, previous)
+        pending, = set(list_journals(source)) - {first}
+        snapshot = read_journal(pending)
+        self.assertEqual(snapshot.params['sourceBatch'], source.name)
+        self.assertEqual(snapshot.params['sourceFramework'], 'agentic')
+        self.assertEqual([row['variantText'] for row in snapshot.records], [self.original, '本次结果'])
+
+        with patch('strategy_export.export_strategy_xlsx', side_effect=OSError('写入失败')), \
+                patch('strategy_ui.messagebox.showerror') as failure:
+            window._export()
+            self.wait_idle()
+        failure.assert_called_once()
+        self.assertEqual(set(list_journals(source)), {first, pending})
+        with patch('strategy_ui.messagebox.showinfo'):
+            window._export()
+            self.wait_idle()
+        self.assertEqual(list_journals(source), [pending])
+        recovered = recover_batch(pending)
+        self.assertEqual(recovered['count'], 2)
+        self.assertFalse(recovered['exportError'])
+
     def test_model_cancel_keeps_previous_results(self):
         self.window.selected_strategies['S01'].set(True)
         self.window._selection_changed()
@@ -136,6 +178,64 @@ class ModelVariantWindowTests(unittest.TestCase):
                 release.set()
             self.wait_idle()
         self.assertIs(self.window.rows, previous)
+
+    def _cancel_while_waiting_for_model(self, cancel):
+        window = self.window
+        for sid in ('R01', 'S01', 'S17'):
+            window.selected_strategies[sid].set(True)
+        window._selection_changed()
+        previous = window.rows = [{'status': 'generated', 'strategyId': 'S01'}]
+        started, release, returned = threading.Event(), threading.Event(), threading.Event()
+
+        def blocked_chat(*args):
+            started.set()
+            release.wait(8)
+            returned.set()
+            return '{"text": "迟到的回复"}'
+
+        with patch('question_generator.chat_completion', side_effect=blocked_chat) as chat, \
+                patch('strategy_ui.messagebox.showerror') as failure:
+            window._generate()
+            try:
+                self.assertTrue(started.wait(3))
+                cancel()
+                deadline = time.monotonic() + 2
+                while window._manager.busy() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertFalse(window._manager.busy())
+                if window.winfo_exists():
+                    self.wait_idle()
+                self.assertFalse(returned.is_set())
+                self.assertTrue(window.cancel.is_set())
+                self.assertIs(window.rows, previous)
+                failure.assert_not_called()
+            finally:
+                release.set()
+                returned.wait(2)
+            chat.assert_called_once()
+        journal, = list_journals(Path(self.temp.name))
+        self.assertEqual([row['strategyId'] for row in read_journal(journal).records], ['basic', 'R01'])
+
+    def test_cancel_button_stops_waiting_for_blocked_model(self):
+        self._cancel_while_waiting_for_model(self.window.model_cancel_button.invoke)
+
+    def test_direct_cancellation_stops_waiting_for_blocked_model(self):
+        self._cancel_while_waiting_for_model(lambda: self.window.cancel.set())
+
+    def test_destroy_stops_waiting_for_blocked_model(self):
+        self._cancel_while_waiting_for_model(self.window.destroy)
+
+    def test_shutdown_stops_waiting_for_blocked_model(self):
+        self._cancel_while_waiting_for_model(self.window._manager.shutdown)
+
+    def test_shutdown_ignores_pending_dialog(self):
+        self.root._closing = True
+        self.window.after_cancel(self.window._poll_after)
+        self.window.tasks.put(('error', '未显示的错误'))
+        with patch('strategy_ui.messagebox.showerror') as failure:
+            self.window._poll()
+        failure.assert_not_called()
+        self.assertIsNone(self.window._poll_after)
 
     def test_multiple_languages_and_independent_model_strategies(self):
         self.window.destroy()

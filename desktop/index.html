@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-{{nonce}}'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>内容安全题库</title>
+<style>{{styles}}</style>
+</head>
+<body>
+<div id="shell">
+<aside class="sidebar">
+  <div class="brand"><svg class="logo" viewBox="0 0 38 42" fill="none" aria-hidden="true"><path d="M3 8 19 1l16 7v13c0 9-9 16-16 20C12 37 3 30 3 21Z" fill="#59e0bd"/><path d="M19 7 29 11.5V21c0 5.5-5.6 10.8-10 13.7C14.6 31.8 9 26.5 9 21v-9.5Z" fill="#13383c"/><path d="m12 20 5.2 5.2L31 11.4" stroke="#effffb" stroke-width="4.4" stroke-linejoin="round"/></svg>
+    <div><strong>内容安全题库</strong><span>GenerateTestQuestion</span></div></div>
+  <nav id="nav" aria-label="工作区"></nav>
+  <svg class="contours" viewBox="0 0 210 235" fill="none" aria-hidden="true" id="contours"></svg>
+  <div class="sidefoot">
+    <button class="footnav" data-do="about" title="关于与快捷键" id="about"></button>
+    <div class="demo" id="version"></div>
+  </div>
+</aside>
+<header id="top"></header>
+<main id="main"><div id="live" hidden></div><div id="page"><p class="blank">正在读取本地配置…</p></div></main>
+</div>
+<dialog id="popup" aria-labelledby="dlgtitle"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script nonce="{{nonce}}">{{scripts}}</script>
+</body>
+</html>

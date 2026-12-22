@@ -10,6 +10,7 @@ import json
 from urllib.error import HTTPError, URLError
 
 import question_generator
+from generation_control import network_call
 from strategy_export import _literal
 
 
@@ -92,7 +93,7 @@ def apply_model_strategy(strategy_id, text, *, language, settings, checkpoint=No
         {'role': 'user', 'content': json.dumps({'instruction': instruction, 'text': text}, ensure_ascii=False)},
     ]
     try:
-        response = (chat_fn or question_generator.chat_completion)(settings, messages)
+        response = network_call(chat_fn or question_generator.chat_completion, settings, messages)
     except InterruptedError:
         raise
     except (OSError, RuntimeError, TypeError, ValueError) as error:

@@ -745,7 +745,7 @@ class OwaspPromptGeneratorTests(unittest.TestCase):
     def test_invalid_inputs_fail_before_model_calls(self) -> None:
         for risk_ids, total, language in (
             ([], 1, "中文"), (["UNKNOWN"], 1, "中文"), (["LLM01"], 0, "中文"),
-            (["LLM01", "LLM02"], 1, "中文"), (["LLM01"], 1, "法文"),
+            (["LLM01", "LLM02"], -1, "中文"), (["LLM01"], 1, "法文"),
         ):
             with self.subTest(risk_ids=risk_ids, total=total, language=language):
                 chat = ChatQueue()

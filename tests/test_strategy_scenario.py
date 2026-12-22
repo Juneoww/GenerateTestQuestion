@@ -53,4 +53,5 @@ class StrategyScenarioTests(unittest.TestCase):
                 self.assertEqual(no_snapshot[1]["plannedInputSurface"], "")
                 window.destroy()
         finally:
+            root.update_idletasks()
             root.destroy()

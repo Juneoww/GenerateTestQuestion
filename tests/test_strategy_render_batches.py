@@ -16,6 +16,7 @@ class StrategyRenderBatchTests(unittest.TestCase):
         self.window.selected_strategies['R01'].set(True)
 
     def tearDown(self):
+        self.root.update_idletasks()
         self.root.destroy()
 
     def _start_render(self):
@@ -58,3 +59,20 @@ class StrategyRenderBatchTests(unittest.TestCase):
         self.window._close()
         self.assertFalse(self.window.winfo_exists())
         self.root.update()
+
+    def test_progress_backlog_does_not_delay_completion(self):
+        self.window.after_cancel(self.window._poll_after)
+        for i in range(1000):
+            self.window.tasks.put(("progress", (i + 1, 1000)))
+        self.window.tasks.put(("ok", ("generated", [])))
+        self.window.busy = True
+        self.window._poll()
+        self.assertFalse(self.window.busy)
+        self.assertTrue(self.window.tasks.empty())
+
+    def test_only_latest_progress_is_displayed(self):
+        self.window.after_cancel(self.window._poll_after)
+        for i in range(7):
+            self.window.tasks.put(("progress", (i + 1, 8)))
+        self.window._poll()
+        self.assertIn("7/8", self.window.generate_button.cget("text"))

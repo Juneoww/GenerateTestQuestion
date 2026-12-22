@@ -83,6 +83,13 @@ class PipelineTests(unittest.TestCase):
         self.addCleanup(setattr, pipeline.storage, "load_sources", self.original_load)
         self.addCleanup(setattr, pipeline.crawler, "crawl_source", self.original_crawl)
 
+    def test_invalid_quantity_rejected_before_batch_creation(self):
+        for value in (0, -1, 1.5, True, "", "abc"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "正整数"):
+                    self.run_batch(total=value)
+                self.assertEqual(list(self.tmp.iterdir()), [])
+
     def test_excel_export_failure_reports_error_and_preserves_json(self):
         from unittest.mock import patch
         with patch.object(pipeline.excel_export, "export_xlsx", side_effect=OSError("无法写入工作簿")):

@@ -78,6 +78,7 @@ class SourceTooltipTests(unittest.TestCase):
             self.assertTrue(tooltip.popup and tooltip.popup.winfo_ismapped())
             window.source_scrollbar.event_generate("<Button-1>", x=3, y=3)
             root.update()
+            window.source_scrollbar.event_generate("<ButtonRelease-1>", x=3, y=3)
             self.assertTrue(tooltip.popup and tooltip.popup.winfo_ismapped())
             tooltip.text_widget.yview_moveto(1)
             self.assertGreater(tooltip.text_widget.yview()[0], 0)

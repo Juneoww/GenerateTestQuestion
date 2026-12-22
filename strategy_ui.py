@@ -21,12 +21,14 @@ from urllib.parse import urlsplit
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from generation_control import GenerationCancelled, GenerationControl, TaskManager
+
 _MODEL_GROUP = "模型改写变种"
 _MODEL_STATUS_LABELS = {"basic": "原题", "generated": "已生成", "skipped": "跳过", "failed": "失败"}
 
 
 def make_variant_rows(records, selected, strategy_ids, framework, transform, checkpoint=None, planned_surfaces=None,
-                      *, model_strategy_ids=(), progress=None):
+                      *, model_strategy_ids=(), progress=None, on_rows=None):
     """根据现有原题构造基线和状态行，不修改输入记录。"""
     if not selected or not strategy_ids:
         raise ValueError("请至少选择一道原题和一种策略。")
@@ -45,19 +47,20 @@ def make_variant_rows(records, selected, strategy_ids, framework, transform, che
                 "originalUserB": item.get("userB", ""),
                 "plannedInputSurface": planned_surfaces[index] if planned_surfaces is not None else "",
                 "sourceRecord": deepcopy(item)}
-        rows.append({**base, "strategyId": "basic", "strategyName": "basic 原题",
-                     "variantText": original, "status": "basic", "reason": "",
-                     "reviewStatus": "not_applicable"})
+        baseline = {**base, "strategyId": "basic", "strategyName": "basic 原题",
+                    "variantText": original, "status": "basic", "reason": "",
+                    "reviewStatus": "not_applicable"}
+        rows.append(baseline)
         language = item.get("language")
         if language not in ("zh", "en"):
             language = "zh" if any("\u4e00" <= c <= "\u9fff" for c in original) else "en"
-        for strategy in strategy_ids:
+        for position, strategy in enumerate(strategy_ids):
             is_model = strategy in model_strategy_ids
             if checkpoint:
                 checkpoint()
             try:
                 outcome = transform(strategy, original, language=language)
-            except InterruptedError:
+            except (InterruptedError, GenerationCancelled):
                 raise
             except Exception as error:
                 reason = "模型变种生成失败" if is_model else str(error)
@@ -73,6 +76,9 @@ def make_variant_rows(records, selected, strategy_ids, framework, transform, che
             if is_model and "modelMeta" in outcome:
                 row["modelMeta"] = outcome["modelMeta"]
             rows.append(row)
+            if on_rows is not None:
+                # 原题随第一条结果一并写入，后续只追加本次完成的变种。
+                on_rows([baseline, row] if position == 0 else [row])
             if progress and is_model:
                 completed += 1
                 progress(completed)
@@ -107,6 +113,7 @@ class StrategyWindow(tk.Toplevel):
         self.names = {item["id"]: item["name"] for item in self.specs}
         self.rows = []
         self.tasks = queue.Queue()
+        self._manager = getattr(parent, "_tasks", None) or TaskManager(self.tasks)
         self.cancel = threading.Event()
         self.busy = False
         self._rendering = False
@@ -414,21 +421,25 @@ class StrategyWindow(tk.Toplevel):
 
     def _run(self, task):
         self.busy = True
-        self.cancel.clear()
+        # 窗口、任务管理器和模型等待共享本次任务的停止信号，下一次任务另建信号。
+        control = GenerationControl()
+        self.cancel = control.stopped
         if hasattr(self, "_close_strategy_dropdown"):
             self._close_strategy_dropdown()
         self._set_selection_enabled(False)
         self.generate_button.state(["disabled"])
         self.export_button.state(["disabled"])
-        def runner():
-            try:
-                self.tasks.put(("ok", task()))
-            except Exception as error:
-                self.tasks.put(("error", str(error)))
-        # 非 daemon 线程允许进程关闭时完成 finally 中的暂存目录清理。
-        threading.Thread(target=runner, daemon=False).start()
+
+        def notify(event):
+            if event["ok"]:
+                self.tasks.put(("ok", event["value"]))
+            else:
+                self.tasks.put(("error", event.get("error", "用户取消")))
+
+        self._manager.submit("strategy", lambda: {"value": task()}, control=control, notify=notify)
 
     def _generate(self):
+        from batch_journal import BatchJournal
         from strategy_engine import apply_strategy
 
         sources, rules, models = self._generation_selection()
@@ -453,22 +464,26 @@ class StrategyWindow(tk.Toplevel):
             self.tasks.put(("progress", (completed, len(sources) * len(models))))
 
         def task():
-            if not models:
-                rows = make_variant_rows(records, sources, rules, self.framework, apply_strategy,
-                                         self._checkpoint, planned_surfaces)
-                self._checkpoint()
-                return "generated", rows
+            batch_id = "strategy-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8]
+            journal = BatchJournal(self.batch_dir, batch_id, "strategy",
+                                   {"sourceBatch": self.batch_dir.name, "sourceFramework": self.framework})
+
+            def save_rows(chunk):
+                for row in chunk:
+                    row["strategyName"] = self.names.get(row["strategyId"], row["strategyName"])
+                journal.append_records(chunk)
 
             def convert(strategy, text, *, language):
                 if strategy in self.model_strategy_ids:
                     return transform(strategy, text, language=language)
                 return apply_strategy(strategy, text, language=language)
 
-            rows = make_variant_rows(records, sources, [*rules, *models], self.framework, convert,
+            rows = make_variant_rows(records, sources, [*rules, *models], self.framework,
+                                     convert if models else apply_strategy,
                                      self._checkpoint, planned_surfaces,
-                                     model_strategy_ids=self.model_strategy_ids, progress=progress)
+                                     model_strategy_ids=self.model_strategy_ids, progress=progress, on_rows=save_rows)
             self._checkpoint()
-            return "generated", rows
+            return "generated", rows, journal
 
         self._run(task)
 
@@ -506,6 +521,7 @@ class StrategyWindow(tk.Toplevel):
             messagebox.showerror("图片设置不可用", str(error), parent=self)
             return
         rows = [dict(row) for row in self.rows]
+        journal = getattr(self, "_rows_journal", None)
         specs = {item["id"]: dict(item) for item in self.specs}
         def task():
             self._checkpoint()
@@ -526,6 +542,8 @@ class StrategyWindow(tk.Toplevel):
                     json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 self._checkpoint()
                 staging.rename(final)
+                if journal is not None:
+                    journal.finish()
                 return "exported", (str(final / "strategy_variants.xlsx"), summary)
             except Exception:
                 shutil.rmtree(staging, ignore_errors=True)
@@ -545,18 +563,23 @@ class StrategyWindow(tk.Toplevel):
 
     def _poll(self):
         self._poll_after = None
-        try:
-            status, value = self.tasks.get_nowait()
-        except queue.Empty:
-            if self.winfo_exists():
-                self._poll_after = self.after(100, self._poll)
+        if getattr(self.master, "_closing", False):
             return
-        if status == "progress":
-            if not self.cancel.is_set():
-                completed, total = value
-                self.generate_button.configure(text=f"正在生成变种（{completed}/{total}）…")
-            self._poll_after = self.after(100, self._poll)
-            return
+        # 一次轮询合并积压的进度，完成、取消和错误事件无需逐条等待回放。
+        progress = None
+        while True:
+            try:
+                status, value = self.tasks.get_nowait()
+            except queue.Empty:
+                if progress is not None and not self.cancel.is_set():
+                    completed, total = progress
+                    self.generate_button.configure(text=f"正在生成变种（{completed}/{total}）…")
+                if self.winfo_exists():
+                    self._poll_after = self.after(100, self._poll)
+                return
+            if status != "progress":
+                break
+            progress = value
         if status == "ok" and value[0] == "generated" and self.cancel.is_set():
             status, value = "error", "用户取消"
         self.model_cancel_button.state(["disabled"])
@@ -569,6 +592,7 @@ class StrategyWindow(tk.Toplevel):
                 messagebox.showerror("变种操作失败", value, parent=self)
         elif value[0] == "generated":
             self.rows = value[1]
+            self._rows_journal = value[2] if len(value) > 2 else None
             self.last_export = None
             self.open_button.state(["disabled"])
             self.tree.master.configure(text="3. 正在显示变种结果…")
@@ -594,6 +618,8 @@ class StrategyWindow(tk.Toplevel):
     def _render_rows(self, start):
         """分批向表格写入结果，让界面在大量原题时保持响应。"""
         self._render_after = None
+        if getattr(self.master, "_closing", False):
+            return
         end = min(start + 200, len(self.rows))
         for index in range(start, end):
             row = self.rows[index]

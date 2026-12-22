@@ -18,6 +18,7 @@ import os
 import shutil
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -32,7 +33,7 @@ def _app_root() -> Path:
 
 PROJECT_ROOT = _app_root()
 DATA_DIR = PROJECT_ROOT / "data"
-APP_VERSION = "4.5.0"  # 发版时与 GitHub Releases 的 tag 同步修改
+APP_VERSION = "5.0.0"  # 发版时与 GitHub Releases 的 tag 同步修改
 
 TEXT_IMAGE_SIZES = ("512x512", "1024x1024", "1280x1280", "1024x768", "1920x1080", "768x1024", "1080x1920")
 
@@ -156,16 +157,71 @@ def _read_json(path: Path, default):
         return default
 
 
-def _write_json(path: Path, payload) -> None:
+def resolve_output_dir(settings: dict | None, default_root: Path) -> Path:
+    """统一解析批次存放目录，便携版的相对路径从 EXE 所在目录计算。"""
+    custom = str((settings or {}).get("outputDir") or "").strip()
+    if not custom:
+        return default_root
+    path = Path(custom)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+@contextmanager
+def file_lock(path: Path):
+    """锁定独立文件，避免替换 JSON 后不同进程锁住不同版本；关闭句柄即解锁。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with path.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def source_lock():
+    """来源清单和网站名单的写入共用一把锁，网络核验期间不占用。"""
+    return file_lock(DATA_DIR / "reports" / ".sources.lock")
+
+
+def write_json_atomic(path: Path, payload) -> None:
+    """先同步同目录临时文件，再原子替换，写入中断时保留上一份完整文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=f".{path.stem}-", suffix=".tmp", delete=False) as tmp:
+            temp_name = tmp.name
+            tmp.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(temp_name, path)
+        temp_name = None
+    finally:
+        if temp_name:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
 
 
 def load_sources(base_dir: Path | None = None) -> list[dict]:
     data_dir = base_dir or DATA_DIR
-    payload = _read_json(data_dir / "sources.json", {}) or {}
+    path = data_dir / "sources.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except ValueError as error:
+        raise ValueError(f"来源清单无法解析，请检查 {path}") from error
+    if not isinstance(payload, dict) or not isinstance(payload.get("sources"), list):
+        raise ValueError(f"来源清单格式错误，请检查 {path}")
     sources = []
-    for raw in payload.get("sources", []):
+    for raw in payload["sources"]:
+        if not isinstance(raw, dict) or not raw.get("sourceId"):
+            raise ValueError(f"来源清单中存在无效站点，请检查 {path}")
         item = {**SOURCE_DEFAULTS, **raw}
         try:
             item["startPage"] = max(1, int(item["startPage"]))
@@ -184,7 +240,7 @@ def save_sources(sources: list[dict], base_dir: Path | None = None) -> None:
         "description": "可爬取来源清单。状态机：pending→ready/failed，另有 disabled；自动核验通过（ready）即进入生成页。",
         "sources": sources,
     }
-    _write_json(data_dir / "sources.json", payload)
+    write_json_atomic(data_dir / "sources.json", payload)
 
 
 def load_settings(base_dir: Path | None = None) -> dict:
@@ -209,21 +265,7 @@ def load_settings(base_dir: Path | None = None) -> dict:
 def save_settings(patch: dict, base_dir: Path | None = None) -> dict:
     merged = {**load_settings(base_dir), **{k: v for k, v in patch.items() if k in SETTINGS_DEFAULTS}}
     path = (base_dir or DATA_DIR) / "settings.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_name = None
-    try:
-        # 先写同目录临时文件，完整写入后再替换，防止写入失败破坏原设置。
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         prefix=".settings-", suffix=".tmp", delete=False) as tmp:
-            temp_name = tmp.name
-            tmp.write(json.dumps(merged, ensure_ascii=False, indent=2) + "\n")
-        os.replace(temp_name, path)
-    finally:
-        if temp_name and os.path.exists(temp_name):
-            try:
-                os.unlink(temp_name)
-            except OSError:
-                pass
+    write_json_atomic(path, merged)
     return load_settings(base_dir)  # 回读以完成类型强转
 
 

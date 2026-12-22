@@ -9,6 +9,7 @@ import sys
 import tkinter as tk
 import unittest
 from pathlib import Path
+from tkinter import ttk
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -19,6 +20,7 @@ class GeneratePageScrollingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.window = app.DesktopApplication()
+        cls.spinbox = next(w for w in cls.window._generate_widgets if isinstance(w, ttk.Spinbox))
         # 透明但保持映射，才能执行 Tk 的真实布局与控件类事件绑定。
         cls.window.attributes("-alpha", 0)
         cls.window.update()
@@ -163,8 +165,7 @@ class GeneratePageScrollingTests(unittest.TestCase):
         before = self.canvas.yview()
         self.wheel(self.window.selection_summary, -120, state=1)
         self.wheel(self.window.selection_summary, 0)
-        spinbox = self.window._generate_widgets[0]
-        self.wheel(spinbox, -120)
+        self.wheel(self.spinbox, -120)
         self.assertEqual(self.canvas.yview(), before)
 
     def test_both_edges_stop_without_overscroll(self):
@@ -208,7 +209,7 @@ class GeneratePageScrollingTests(unittest.TestCase):
             self.wheel(self.window.log_text, -120)
             self.assertGreater(self.window.log_text.yview()[0], 0)
             self.assertEqual(self.canvas.yview(), (0.0, 1.0))
-            self.wheel(self.window._generate_widgets[0], -120)
+            self.wheel(self.spinbox, -120)
             self.assertEqual(self.canvas.yview(), (0.0, 1.0))
         finally:
             self.canvas.configure(scrollregion=region)
