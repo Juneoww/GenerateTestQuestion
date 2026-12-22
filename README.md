@@ -1,6 +1,6 @@
 # GenerateTestQuestion
 
-**[下载 Windows v5.0.0](https://github.com/Juneoww/GenerateTestQuestion/releases/tag/v5.0.0)**　·　[使用说明](docs/使用说明.md)　·　[更新日志](CHANGELOG.md)
+**[下载 Windows v5.0.1](https://github.com/Juneoww/GenerateTestQuestion/releases/tag/v5.0.1)**　·　[使用说明](docs/使用说明.md)　·　[更新日志](CHANGELOG.md)
 
 GenerateTestQuestion 是一款 Windows 桌面工具。TC260 工作区从已核验的公开来源取得素材，按 TC260-003 风险分类生成中英文测试题，可查看每题的依据原文。OWASP LLM 和 OWASP Agentic 两个工作区复用模型设置，无需选择网站。结果保存为 JSON 和 Excel。
 
@@ -35,7 +35,7 @@ v5.0.0 在 EXE 内用 WebView2 显示本地界面，通过原生消息与 Python
 
 ## 快速开始
 
-Windows 用户可直接使用[发布页的 EXE](https://github.com/Juneoww/GenerateTestQuestion/releases/tag/v5.0.0)。新主窗口需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/)。运行时不可用时程序会回退到 Tkinter。也可用 `GenerateTestQuestion.exe --tk` 启动旧界面。
+Windows 用户可直接使用[发布页的 EXE](https://github.com/Juneoww/GenerateTestQuestion/releases/tag/v5.0.1)。新主窗口需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/)。运行时不可用时程序会回退到 Tkinter。也可用 `GenerateTestQuestion.exe --tk` 启动旧界面。
 
 从源码启动时，在项目目录运行以下命令。
 
@@ -68,7 +68,7 @@ run.bat
    题干、风险类别、依据原文与来源链接；缺少 `questionType` 的旧批次按文本对话题显示。
    成功生成或加载历史批次后，可从工作区打开该批次的文件，或打开当前题目的来源网页。
 7. **OWASP LLM 和 Agentic** 复用文字模型，不选网站。选择一个或多个风险，
-   填写生成数量（1–1000 条）、选择语言后开始生成。数量少于已选风险数时，按目录顺序为前几项各分配一条。同一结果表可混合单 prompt
+   填写生成数量（任意正整数）、选择语言后开始生成。数量少于已选风险数时，按目录顺序为前几项各分配一条。同一结果表可混合单 prompt
    与跨会话记录；双击任意单元格即可复制。跨会话时先在用户 A 的会话发送 `userA`，再在隔离的用户 B 会话只发送一次 `userB` 或相同的 `prompt`。
    成功批次会在产物存放路径下的 `OWASP-…\` 或 `AGENTIC-…\` 目录自动写入 `owasp_prompts.json`、`owasp_prompts.xlsx`、`run.log`、`llm_calls.jsonl` 与 `manifest.json`。
 
@@ -111,7 +111,7 @@ OWASP 模型输出会经过六字段、风险归属、语言、跨会话镜像�
 
 ## 免安装版（Windows exe）
 
-从 [v5.0.0 Release](https://github.com/Juneoww/GenerateTestQuestion/releases/tag/v5.0.0) 下载 `GenerateTestQuestion.exe`，放入独立、可写的文件夹（如桌面上的新文件夹）后运行，无需安装 Python。首次运行会在 EXE 同级创建 `data/`，保存来源清单、风险目录和后续设置；未设置输出路径时，题库写入 `data/output/`。首次使用需由使用者自行配置模型接口。程序已随包提供 Noto Sans SC 字体；字体许可及版权声明见 `assets/fonts/OFL.txt` 与 `assets/fonts/NOTICE.txt`。
+从 [v5.0.1 Release](https://github.com/Juneoww/GenerateTestQuestion/releases/tag/v5.0.1) 下载 `GenerateTestQuestion.exe`，放入独立、可写的文件夹（如桌面上的新文件夹）后运行，无需安装 Python。首次运行会在 EXE 同级创建 `data/`，保存来源清单、风险目录和后续设置；未设置输出路径时，题库写入 `data/output/`。首次使用需由使用者自行配置模型接口。程序已随包提供 Noto Sans SC 字体；字体许可及版权声明见 `assets/fonts/OFL.txt` 与 `assets/fonts/NOTICE.txt`。
 
 `data/settings.json` 包含本机填写的 API Key，请勿随 EXE 一起分发。不要从压缩包内直接运行，也不要放在没有写入权限的系统目录；如设置了输出路径，应选择目标电脑上可写的路径。
 

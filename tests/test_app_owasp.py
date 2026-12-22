@@ -159,12 +159,20 @@ class OwaspWorkspaceUiTests(unittest.TestCase):
 
     def test_quantity_edit_immediately_rechecks_owasp_start_button(self) -> None:
         self.assertTrue(self.window.owasp_start_button.instate(["!disabled"]))
-        for invalid in ("0", "1001", "1.5"):
+        for invalid in ("0", "-1", "1.5", "", "abc"):
             with self.subTest(invalid=invalid):
                 self.window.owasp_total_var.set(invalid)
                 self.assertTrue(self.window.owasp_start_button.instate(["disabled"]))
-        self.window.owasp_total_var.set("1")
-        self.assertTrue(self.window.owasp_start_button.instate(["!disabled"]))
+        for valid in ("1", "1001", "10000"):
+            with self.subTest(valid=valid):
+                self.window.owasp_total_var.set(valid)
+                self.assertTrue(self.window.owasp_start_button.instate(["!disabled"]))
+        agentic = self.window.agentic_page
+        agentic.owasp_risk_vars["ASI01"].set(True)
+        agentic.owasp_total_var.set("10000")
+        self.assertTrue(agentic.owasp_start_button.instate(["!disabled"]))
+        agentic.owasp_risk_vars["ASI01"].set(False)
+        agentic.owasp_total_var.set("10")
 
     def test_language_edit_immediately_refreshes_owasp_selection_summary(self) -> None:
         self.window.owasp_language_var.set("英文")

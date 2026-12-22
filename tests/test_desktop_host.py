@@ -127,3 +127,21 @@ class DesktopTests(unittest.TestCase):
         storage.save_settings({"outputDir":str(self.root / "other")})
         with self.assertRaises(ValueError):
             self.host.handle("recover", {"id":key})
+
+    def test_owasp_pages_accept_over_1000_count_in_host_and_ui(self):
+        for page, risk_id in (("llm", "LLM01"), ("agentic", "ASI01")):
+            captured = {}
+            def fake_run(params, _settings, _on_event):
+                captured.update(params)
+                return {"batchId": "TEST", "batchDir": "", "status": "completed", "records": []}
+            with self.subTest(page=page), patch.object(desktop_host.owasp_pipeline, "run_batch", side_effect=fake_run):
+                self.host.handle("start", {
+                    "page": page,
+                    "params": {"riskIds": [risk_id], "total": 10000, "language": "中文"},
+                })
+                done = self.events_to_done()[-1]
+            self.assertTrue(done["ok"], done)
+            self.assertEqual(captured["total"], 10000)
+        generator_js = (Path(__file__).resolve().parents[1] / "desktop" / "generator.js").read_text(encoding="utf-8")
+        self.assertNotIn("请输入 1 至 1000 的整数", generator_js)
+        self.assertNotIn("total > 1000", generator_js)

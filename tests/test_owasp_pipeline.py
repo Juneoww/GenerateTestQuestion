@@ -444,6 +444,20 @@ class OwaspPipelineTests(unittest.TestCase):
             self.assertFalse(self.output_root.exists())
         self.assertEqual(self.chat_settings, [])
 
+    def test_validate_request_allows_over_1000_and_rejects_non_positive_integers(self) -> None:
+        normalized, by_risk = owasp_pipeline._validate_request(
+            {"riskIds": ["LLM01", "LLM02"], "total": 10001, "language": "中文"},
+            self.settings, self.events.append,
+        )
+        self.assertEqual(normalized["total"], 10001)
+        self.assertEqual([item["target"] for item in by_risk], [5001, 5000])
+        for invalid_total in (0, -1, True, "10"):
+            with self.subTest(total=invalid_total), self.assertRaisesRegex(ValueError, "正整数"):
+                owasp_pipeline._validate_request(
+                    {"riskIds": ["LLM01"], "total": invalid_total, "language": "中文"},
+                    self.settings, self.events.append,
+                )
+
     def test_resolve_output_dir_matches_existing_setting_semantics(self) -> None:
         self.assertEqual(owasp_pipeline.resolve_output_dir({}), storage.PROJECT_ROOT / "data" / "output")
         self.assertEqual(owasp_pipeline.resolve_output_dir({"outputDir": "   "}), storage.PROJECT_ROOT / "data" / "output")

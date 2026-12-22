@@ -79,8 +79,8 @@ def _validate_request(params: dict, settings: dict, on_event: Callable[[dict], N
     framework_config(framework)
     risk_ids = _canonical_risk_ids(params.get("riskIds"), framework)
     total = params.get("total")
-    if type(total) is not int or not 1 <= total <= 1000:
-        raise ValueError("生成数量必须是 1 至 1000 的整数。")
+    if type(total) is not int or total < 1:
+        raise ValueError("生成数量必须是正整数。")
     language = params.get("language")
     _normalize_language(language)
     base, extra = divmod(total, len(risk_ids))

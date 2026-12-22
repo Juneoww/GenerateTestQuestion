@@ -122,10 +122,18 @@ class AgenticPipelineTests(unittest.TestCase):
         self.assertEqual([r["riskId"] for r in saved.records], ["ASI01", "ASI06", "ASI01"])
 
     def test_invalid_framework_and_cross_framework_ids_create_no_directory(self):
-        for patch_params in ({"framework": "bogus"}, {"riskIds": ["LLM01"]}, {"total": 1001}):
+        for patch_params in ({"framework": "bogus"}, {"riskIds": ["LLM01"]}, {"total": 0}):
             with self.subTest(params=patch_params), self.assertRaises(ValueError):
                 owasp_pipeline.run_batch({**self.params, **patch_params}, self.settings, self.events.append, chat_fn=self.chat)
         self.assertFalse(self.root.exists())
+
+    def test_validate_request_allows_over_1000_for_agentic(self):
+        normalized, by_risk = owasp_pipeline._validate_request(
+            {"framework": "agentic-2026", "riskIds": ["ASI01", "ASI06"], "total": 10000, "language": "中文"},
+            self.settings, self.events.append,
+        )
+        self.assertEqual(normalized["total"], 10000)
+        self.assertEqual([item["target"] for item in by_risk], [5000, 5000])
 
     def test_same_second_preserves_previous_batch(self):
         first = self.batch()

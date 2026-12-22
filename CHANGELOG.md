@@ -1,5 +1,9 @@
 # 更新日志
 
+## v5.0.1 — 2026-12-22
+
+- 去除 OWASP LLM Top 10 与 OWASP Agentic Top 10 生成数量的 1–1000 上限，支持任意正整数（覆盖 WebView2 主界面、批次管线及 Tkinter 兼容界面）。
+
 ## v5.0.0 — 2026-12-22
 
 - Windows 主窗口使用 WebView2 加载程序内置的界面，通过原生消息与 Python 通信。界面无需 HTTP 服务或本地监听端口。WebView2 Runtime 不可用时回退到 Tkinter，也可用 `--tk` 主动启动旧界面。

@@ -453,8 +453,8 @@ class DesktopApplication(tk.Tk):
         view.owasp_language_var = tk.StringVar(value="中文")
         view.owasp_text_image_enabled_var = tk.BooleanVar(value=False)
         ttk.Label(options, text="生成数量").grid(row=0, column=0, sticky=W, padx=(0, 5), pady=4)
-        total_spin = ttk.Spinbox(options, from_=1, to=1000, textvariable=view.owasp_total_var, width=8)
-        total_spin.grid(row=0, column=1, sticky=W, padx=(0, 18))
+        total_entry = ttk.Entry(options, textvariable=view.owasp_total_var, width=8)
+        total_entry.grid(row=0, column=1, sticky=W, padx=(0, 18))
         ttk.Label(options, text="输出语言").grid(row=0, column=2, sticky=W, padx=(0, 5))
         language_box = ttk.Combobox(
             options,
@@ -482,7 +482,7 @@ class DesktopApplication(tk.Tk):
                                             command=lambda: self._stop_generation(kind))
         view.owasp_stop_button.grid(row=1, column=6, rowspan=2, sticky="e", padx=(8, 0))
         options.columnconfigure(4, weight=1)
-        view._owasp_generate_widgets.extend([total_spin, language_box, view.owasp_text_image_check, view.owasp_start_button])
+        view._owasp_generate_widgets.extend([total_entry, language_box, view.owasp_text_image_check, view.owasp_start_button])
 
         log_frame = ttk.LabelFrame(page, text="3. 运行日志", style="Card.TLabelframe")
         log_frame.pack(fill=X, pady=(8, 0))
@@ -581,17 +581,14 @@ class DesktopApplication(tk.Tk):
             view.owasp_start_button.state(["disabled"])
             return
         try:
-            total = int(view.owasp_total_var.get())
-        except ValueError:
+            pipeline.parse_question_count(view.owasp_total_var.get())
+        except ValueError as error:
             view.owasp_start_button.state(["disabled"])
-            view.owasp_go_hint.config(text="生成数量必须是整数。", foreground="#A4262C")
+            view.owasp_go_hint.config(text=str(error), foreground="#A4262C")
             return
         if not selected:
             view.owasp_start_button.state(["disabled"])
             view.owasp_go_hint.config(text="请至少选择 1 项 OWASP 风险。", foreground="#A4262C")
-        elif not 1 <= total <= 1000:
-            view.owasp_start_button.state(["disabled"])
-            view.owasp_go_hint.config(text="生成数量必须在 1 至 1000 之间。", foreground="#A4262C")
         else:
             view.owasp_start_button.state(["!disabled"])
             view.owasp_go_hint.config(text="就绪：使用设置页模型生成提示词；不读取网站或自动调用被测系统。", foreground="#1E7A3C")
@@ -606,12 +603,9 @@ class DesktopApplication(tk.Tk):
             messagebox.showwarning("未选择风险", "请至少选择一项 OWASP 风险。", parent=self)
             return
         try:
-            total = int(view.owasp_total_var.get())
-        except ValueError:
-            messagebox.showwarning("参数错误", "生成数量必须是整数。", parent=self)
-            return
-        if not 1 <= total <= 1000:
-            messagebox.showwarning("数量错误", "生成数量必须在 1 至 1000 之间。", parent=self)
+            total = pipeline.parse_question_count(view.owasp_total_var.get())
+        except ValueError as error:
+            messagebox.showwarning("数量错误", str(error), parent=self)
             return
         params = {"riskIds": risk_ids, "total": total, "language": view.owasp_language_var.get()}
         agentic = view is not self

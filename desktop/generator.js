@@ -135,8 +135,8 @@
   function invalid(s) {
     const {c, tc} = s;
     const total = Number(c.count);
-    if (!/^\d+$/.test(c.count.trim()) || !Number.isSafeInteger(total) || total < 1 || (!tc && total > 1000)) {
-      return tc ? '生成数量应为正整数' : '请输入 1 至 1000 的整数';
+    if (!/^\d+$/.test(c.count.trim()) || !Number.isSafeInteger(total) || total < 1) {
+      return '生成数量应为正整数';
     }
     if (tc && (!/^\d+$/.test(c.percent.trim()) || Number(c.percent) > 100)) return '中文占比应为 0 至 100 的整数';
     if (tc && !c.sites.size) return sites().length ? '请在素材来源中选择网站' : '请先在来源管理中核验网站';
@@ -596,7 +596,7 @@
       case 'mode': c.mode = x; config(s); break;
       case 'step': {
         const current = Number(c[x]) || 0;
-        const max = x === 'percent' ? 100 : s.tc ? Number.MAX_SAFE_INTEGER : 1000;
+        const max = x === 'percent' ? 100 : Number.MAX_SAFE_INTEGER;
         c[x] = String(Math.min(max, Math.max(x === 'percent' ? 0 : 1, Math.trunc(current)+Number(y))));
         $('#gen-' + x).value = c[x];
         estimate(s);
